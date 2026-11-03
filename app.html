@@ -3849,6 +3849,137 @@ function refreshInvoiceDiscountPreview(){
   el.textContent = problem || (d ? `Lines ${fmt(total)} less discount ${fmt(disc)} = ${fmt(round2(total - disc))}` : 'Enter the discount.');
 }
 
+
+/* ========================= DATES ON APPROVED INVOICES AND QUOTES ========================= */
+// Management (approvers) can correct an approved invoice's dates and billing period: issue date (the
+// revenue moves with it), due date, approval date, billing period, and whether and when it repeats
+// ("invoicing starts on"). Both the old and the new dates must be outside a locked period.
+function isoDateOf(ts){ return ts ? String(ts).slice(0, 10) : ''; }
+function invoiceDatesPanelHtml(inv){
+  if(inv.approval_status !== 'approved' || !canApprove()) return '';
+  const freq = inv.recurrence_frequency || 'monthly';
+  return `<div class="panel" style="margin-top:14px;" id="invoice-dates-panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><h4 style="margin:0;">Dates &amp; billing period</h4><button type="button" class="btn small secondary" id="invoice-dates-edit">Change dates</button></div>
+    <p style="font-size:.82rem;color:var(--muted);margin:6px 0 0;">Issued ${escHtml(inv.issue_date)} · Due ${escHtml(inv.due_date || 'on receipt')} · Approved ${escHtml(isoDateOf(inv.approved_at) || '—')} · Period ${escHtml(inv.billing_period || '—')}${inv.is_recurring ? ` · Repeats ${escHtml(inv.recurrence_frequency || 'monthly')}, next ${escHtml(inv.recurrence_next_date || '—')}${inv.recurrence_end_date ? ' until ' + escHtml(inv.recurrence_end_date) : ''}` : ''}</p>
+    <form id="invoice-dates-form" class="hidden" style="margin-top:10px;">
+      <div class="row">
+        <div class="field"><label>Issue date</label><input type="date" id="inv-dates-issue" value="${escHtml(inv.issue_date)}" required></div>
+        <div class="field"><label>Due date</label><input type="date" id="inv-dates-due" value="${escHtml(inv.due_date || '')}"></div>
+        <div class="field"><label>Approved on</label><input type="date" id="inv-dates-approved" value="${escHtml(isoDateOf(inv.approved_at))}"></div>
+      </div>
+      <div class="field"><label>Billing period</label><div style="display:flex;gap:6px;flex-wrap:wrap;"><input type="text" id="inv-dates-period" maxlength="60" value="${escHtml(inv.billing_period || '')}" placeholder="e.g. Nov 2026" style="flex:1;min-width:180px;"><button type="button" class="btn small secondary" id="inv-dates-period-fill">Month of the issue date</button></div></div>
+      <label style="display:flex;align-items:center;gap:8px;font-weight:500;margin:6px 0;"><input type="checkbox" id="inv-dates-recurring" style="width:auto;" ${inv.is_recurring ? 'checked' : ''}> Repeat this invoice (recurring billing)</label>
+      <div class="row ${inv.is_recurring ? '' : 'hidden'}" id="inv-dates-recurring-fields">
+        <div class="field"><label>Repeats</label><select id="inv-dates-frequency">${['weekly','monthly','quarterly','annually'].map(f=>`<option value="${f}" ${f === freq ? 'selected' : ''}>${f[0].toUpperCase() + f.slice(1)}</option>`).join('')}</select></div>
+        <div class="field"><label>Next invoice on</label><input type="date" id="inv-dates-next" value="${escHtml(inv.recurrence_next_date || nextRecurrenceDate(inv.issue_date, freq) || '')}"></div>
+        <div class="field"><label>Stop after (optional)</label><input type="date" id="inv-dates-end" value="${escHtml(inv.recurrence_end_date || '')}"></div>
+      </div>
+      <p style="font-size:.76rem;color:var(--muted);margin:2px 0 8px;">Changing the issue date moves this invoice's revenue to the new date in your books and VAT. If the payment terms used the standard wording, they are updated to the new due date.</p>
+      <div class="modal-actions" style="justify-content:flex-start;"><button type="submit" class="btn small">Save dates</button><button type="button" class="btn small secondary" id="inv-dates-cancel">Cancel</button></div>
+    </form>
+  </div>`;
+}
+function attachInvoiceDatesHandlers(inv, reopen){
+  const form = document.getElementById('invoice-dates-form'); if(!form) return;
+  const $ = id => document.getElementById(id);
+  $('invoice-dates-edit').addEventListener('click', ()=>form.classList.toggle('hidden'));
+  $('inv-dates-cancel').addEventListener('click', ()=>form.classList.add('hidden'));
+  $('inv-dates-period-fill').addEventListener('click', ()=>{ $('inv-dates-period').value = billingPeriodFor($('inv-dates-issue').value, 'monthly'); });
+  $('inv-dates-recurring').addEventListener('change', e=>{
+    $('inv-dates-recurring-fields').classList.toggle('hidden', !e.target.checked);
+    if(e.target.checked && !$('inv-dates-next').value) $('inv-dates-next').value = nextRecurrenceDate($('inv-dates-issue').value, $('inv-dates-frequency').value) || '';
+  });
+  $('inv-dates-frequency').addEventListener('change', ()=>{ if(!inv.is_recurring) $('inv-dates-next').value = nextRecurrenceDate($('inv-dates-issue').value, $('inv-dates-frequency').value) || ''; });
+  form.addEventListener('submit', async e=>{
+    e.preventDefault();
+    const issue = $('inv-dates-issue').value, due = $('inv-dates-due').value || null, approved = $('inv-dates-approved').value;
+    const recurring = $('inv-dates-recurring').checked, freq = $('inv-dates-frequency').value;
+    const next = recurring ? ($('inv-dates-next').value || nextRecurrenceDate(issue, freq)) : null;
+    const end = recurring ? ($('inv-dates-end').value || null) : null;
+    if(!issue){ toast('Enter the issue date.'); return; }
+    if(due && due < issue){ toast('The due date is before the issue date.'); return; }
+    if(recurring && end && next && end < next){ toast('"Stop after" is before the next invoice date.'); return; }
+    if(issue !== inv.issue_date && (isPeriodLocked(inv.issue_date) || isPeriodLocked(issue))){ toast(periodLockMessage()); return; }
+    const patch = {issue_date: issue, due_date: due, billing_period: $('inv-dates-period').value.trim() || null,
+      is_recurring: recurring, recurrence_frequency: recurring ? freq : null, recurrence_next_date: next, recurrence_end_date: end};
+    if(approved) patch.approved_at = approved + 'T12:00:00Z';
+    // Standard payment-terms wording follows the new due date; wording someone wrote stays.
+    if(inv.payment_terms && inv.payment_terms === defaultPaymentTermsText(inv.payment_method, inv.due_date, inv.invoice_number)) patch.payment_terms = defaultPaymentTermsText(inv.payment_method, due, inv.invoice_number);
+    const {error} = await sb.from('cc_invoices').update(patch).eq('id', inv.id);
+    if(error){ toast(error.message); return; }
+    if(issue !== inv.issue_date){
+      const r = await sb.from('cc_entries').update({entry_date: issue}).eq('source_invoice_id', inv.id);
+      if(r.error){ toast('Dates saved, but the revenue entry could not be moved: ' + r.error.message); }
+    }
+    const changes = [issue !== inv.issue_date ? `issue ${inv.issue_date} → ${issue}` : '', (due || '') !== (inv.due_date || '') ? `due ${inv.due_date || '—'} → ${due || '—'}` : '', approved && approved !== isoDateOf(inv.approved_at) ? `approved ${isoDateOf(inv.approved_at) || '—'} → ${approved}` : '', (patch.billing_period || '') !== (inv.billing_period || '') ? `period → ${patch.billing_period || '—'}` : '', recurring !== !!inv.is_recurring || next !== (inv.recurrence_next_date || null) ? (recurring ? `repeats ${freq} from ${next}` : 'no longer repeats') : ''].filter(Boolean).join('; ');
+    await logActivity('update', 'invoice', inv.id, `${inv.invoice_number} dates changed${changes ? ': ' + changes : ''}`);
+    await reopen(); toast('Invoice dates saved.');
+  });
+}
+// Quotes: dates can be corrected at any stage, including after the client accepted or declined.
+function quoteDatesPanelHtml(q){
+  if(!hasModule('quotes')) return '';
+  const answered = ['accepted','converted','declined'].includes(q.status);
+  return `<details style="margin-top:10px;" id="quote-dates-panel"><summary style="cursor:pointer;font-size:.85rem;">Change dates</summary>
+    <form id="quote-dates-form" class="panel" style="margin-top:8px;">
+      <div class="row">
+        <div class="field"><label>Issue date</label><input type="date" id="quote-dates-issue" value="${escHtml(q.issue_date)}" required></div>
+        <div class="field"><label>Valid until</label><input type="date" id="quote-dates-expiry" value="${escHtml(q.expiry_date || '')}"></div>
+        ${answered ? `<div class="field"><label>${q.status === 'declined' ? 'Declined on' : 'Accepted on'}</label><input type="date" id="quote-dates-responded" value="${escHtml(isoDateOf(q.responded_at))}"></div>` : ''}
+      </div>
+      <div class="modal-actions" style="justify-content:flex-start;"><button type="submit" class="btn small">Save dates</button></div>
+    </form></details>`;
+}
+function attachQuoteDatesHandlers(q, reopen){
+  const form = document.getElementById('quote-dates-form'); if(!form) return;
+  form.addEventListener('submit', async e=>{
+    e.preventDefault();
+    const issue = document.getElementById('quote-dates-issue').value, expiry = document.getElementById('quote-dates-expiry').value || null;
+    const resp = document.getElementById('quote-dates-responded') ? document.getElementById('quote-dates-responded').value : '';
+    if(!issue){ toast('Enter the issue date.'); return; }
+    if(expiry && expiry < issue){ toast('"Valid until" is before the issue date.'); return; }
+    const patch = {issue_date: issue, expiry_date: expiry};
+    if(resp) patch.responded_at = resp + 'T12:00:00Z';
+    // An expired-by-date quote given a new valid-until date is open again.
+    if(q.status === 'expired' && expiry && expiry >= todayIso()) patch.status = 'sent';
+    const {error} = await sb.from('cc_quotes').update(patch).eq('id', q.id);
+    if(error){ toast(error.message); return; }
+    await logActivity('update', 'quote', q.id, `${q.quote_number} dates changed: issued ${issue}${expiry ? ', valid until ' + expiry : ''}${resp ? ', ' + (q.status === 'declined' ? 'declined' : 'accepted') + ' ' + resp : ''}`);
+    await reopen(); toast('Quote dates saved.');
+  });
+}
+// When the client accepts: the date they accepted, when invoicing starts (the first invoice's date), its
+// billing period, and whether it repeats (e.g. a monthly subscription).
+function quoteAcceptFormHtml(){
+  const d = todayIso();
+  return `<form id="quote-accept-form" class="hidden" style="margin-top:10px;">
+    <div class="row">
+      <div class="field"><label>Client accepted on</label><input type="date" id="quote-accept-date" value="${d}" required></div>
+      ${hasModule('invoices') ? `<div class="field"><label>Invoicing starts on (first invoice date)</label><input type="date" id="quote-accept-invoice-date" value="${d}" required></div>` : ''}
+    </div>
+    ${hasModule('invoices') ? `
+    <div class="field"><label>Billing period of the first invoice</label><div style="display:flex;gap:6px;flex-wrap:wrap;"><input type="text" id="quote-accept-period" maxlength="60" value="${escHtml(billingPeriodFor(d, 'monthly'))}" style="flex:1;min-width:180px;"><button type="button" class="btn small secondary" id="quote-accept-period-fill">Month of the invoice date</button></div></div>
+    <label style="display:flex;align-items:center;gap:8px;font-weight:500;margin:6px 0;"><input type="checkbox" id="quote-accept-recurring" style="width:auto;"> Invoice this every period (recurring billing)</label>
+    <div class="row hidden" id="quote-accept-recurring-fields">
+      <div class="field"><label>Repeats</label><select id="quote-accept-frequency"><option value="weekly">Weekly</option><option value="monthly" selected>Monthly</option><option value="quarterly">Quarterly</option><option value="annually">Annually</option></select></div>
+      <div class="field"><label>Stop after (optional)</label><input type="date" id="quote-accept-end"></div>
+    </div>` : ''}
+    <div class="modal-actions" style="justify-content:flex-start;"><button type="submit" class="btn small" id="quote-accept-save">${hasModule('invoices') ? 'Accept and create the invoice' : 'Mark as accepted'}</button><button type="button" class="btn small secondary" id="quote-accept-cancel">Cancel</button></div>
+  </form>`;
+}
+function readQuoteAcceptForm(){
+  const $ = id => document.getElementById(id);
+  const o = {acceptedOn: $('quote-accept-date') ? $('quote-accept-date').value : todayIso()};
+  if($('quote-accept-invoice-date')){
+    o.issueDate = $('quote-accept-invoice-date').value || todayIso();
+    o.billingPeriod = $('quote-accept-period').value.trim() || null;
+    o.recurring = $('quote-accept-recurring').checked;
+    o.frequency = $('quote-accept-frequency').value;
+    o.endDate = $('quote-accept-end').value || null;
+  }
+  return o;
+}
+
 /* ========================= BANK RULES ========================= */
 // "Anything containing FNB MONTHLY FEE is a Bank charges expense": a rule matches unmatched bank lines by
 // text (and optionally direction / amount range) and either creates the revenue/expense entry and matches
@@ -8409,11 +8540,7 @@ function addMonthsIso(dateStr, months){
 function nextRecurrenceDate(fromDateStr, frequency){
   if(!fromDateStr) return null;
   switch(frequency){
-    case 'weekly': {
-      const d = new Date(fromDateStr + 'T00:00:00');
-      d.setDate(d.getDate() + 7);
-      return d.toISOString().slice(0,10);
-    }
+    case 'weekly': return addDaysIso(fromDateStr, 7);
     case 'quarterly': return addMonthsIso(fromDateStr, 3);
     case 'annually': return addMonthsIso(fromDateStr, 12);
     case 'monthly':
@@ -9087,6 +9214,7 @@ async function openInvoiceView(invoiceId){
         ${isDraftInvoice(inv) && !canApprove() ? `<button type="button" class="btn small" id="invoice-submit-btn">Submit for approval</button>` : ''}
       </div>
     </div>` : ''}
+    ${invoiceDatesPanelHtml(inv)}
     ${inv.approval_status === 'rejected' && inv.rejection_note ? `<p style="margin-top:8px;font-size:.85rem;color:var(--danger);">Rejected: ${inv.rejection_note}</p>` : ''}
     ${inv.approval_status === 'approved' ? `
     <div class="panel" style="margin-top:14px;">
@@ -9171,6 +9299,7 @@ async function openInvoiceView(invoiceId){
   attachInvoiceReminderHandlers(inv, ()=>openInvoiceView(inv.id));
   attachPayNowHandlers(inv, ()=>openInvoiceView(inv.id));
   document.getElementById('invoice-credit-note-btn')?.addEventListener('click', ()=>openCreditNoteForInvoice(inv));
+  attachInvoiceDatesHandlers(inv, async ()=>{ await refreshAll(); render(); openInvoiceView(inv.id); });
   document.getElementById('invoice-edit-btn')?.addEventListener('click', ()=>{ backdrop.classList.add('hidden'); openInvoiceForm(inv); });
   document.getElementById('invoice-submit-btn')?.addEventListener('click', async (e)=>{
     e.target.disabled = true;
@@ -9519,8 +9648,9 @@ function quoteEmailHtml(q, items, client, message){
 }
 // Accepting a quote creates its invoice (approved straight away for approvers, otherwise submitted for
 // approval), with the client's due date, payment method and terms wording, and the quote's lines.
-async function createInvoiceFromQuote(q, items){
-  const issueDate = todayIso();
+async function createInvoiceFromQuote(q, items, opts){
+  opts = opts || {};
+  const issueDate = opts.issueDate || todayIso();
   if(isPeriodLocked(issueDate)){ toast(periodLockMessage()); return null; }
   const approvalStatus = canApprove() ? 'approved' : 'pending';
   const qc = invoiceClient(q.client_id);
@@ -9532,6 +9662,10 @@ async function createInvoiceFromQuote(q, items){
     status: 'draft', notes: q.notes, created_by: state.user.id, approval_status: approvalStatus, submitted_at: new Date().toISOString(),
     customer_ref: q.customer_ref || (qc && qc.account_ref) || null, payment_method: (qc && qc.payment_method) || null,
     payment_terms: defaultPaymentTermsText(qc && qc.payment_method, qDue, qNumber) || null,
+    billing_period: opts.billingPeriod || null,
+    is_recurring: !!opts.recurring, recurrence_frequency: opts.recurring ? (opts.frequency || 'monthly') : null,
+    recurrence_next_date: opts.recurring ? nextRecurrenceDate(issueDate, opts.frequency || 'monthly') : null,
+    recurrence_end_date: opts.recurring ? (opts.endDate || null) : null,
     currency: 'ZAR', exchange_rate: 1
   }).select().single();
   if(error){ toast(error.message); return null; }
@@ -9578,6 +9712,7 @@ async function openQuoteView(quoteId){
       ${canEdit && open ? `<button type="button" class="btn secondary" id="quote-edit">Edit</button>` : ''}
       ${canEdit && (stage === 'declined' || q.status === 'expired') ? `<button type="button" class="btn secondary" id="quote-reopen">Reopen</button>` : ''}
     </div>
+    ${quoteDatesPanelHtml(q)}
     ${canEdit && open ? `
     <div class="panel" style="margin-top:10px;">
       <h4 style="margin:0 0 6px;">Client's answer</h4>
@@ -9585,6 +9720,7 @@ async function openQuoteView(quoteId){
         <button type="button" class="btn" id="quote-accept">Client accepted — create invoice</button>
         <button type="button" class="btn danger" id="quote-decline-btn">Client declined</button>
       </div>
+      ${quoteAcceptFormHtml()}
       <form id="quote-decline-form" class="hidden" style="margin-top:8px;">
         <div class="field"><label>Reason (optional)</label><input type="text" id="quote-decline-reason" maxlength="200" placeholder="e.g. Went with another supplier"></div>
         <div class="modal-actions" style="justify-content:flex-start;"><button type="submit" class="btn danger small">Mark as declined</button><button type="button" class="btn secondary small" id="quote-decline-cancel">Cancel</button></div>
@@ -9617,14 +9753,15 @@ async function openQuoteView(quoteId){
     await reopenView(); toast('Quote reopened.');
   });
   document.getElementById('quote-open-invoice')?.addEventListener('click', ()=>{ backdrop.classList.add('hidden'); state.invoiceTab = 'all'; goToView('invoices'); openInvoiceView(inv.id); });
-  const accept = async (btn)=>{
+  const accept = async (btn, o)=>{
+    o = o || {};
     btn.disabled = true;
     let invoice = null;
     if(hasModule('invoices')){
-      invoice = await createInvoiceFromQuote(q, items);
+      invoice = await createInvoiceFromQuote(q, items, o);
       if(!invoice){ btn.disabled = false; return; }
     }
-    const patch = {status:'accepted', responded_at: q.responded_at || new Date().toISOString()};
+    const patch = {status:'accepted', responded_at: o.acceptedOn ? o.acceptedOn + 'T12:00:00Z' : (q.responded_at || new Date().toISOString())};
     if(invoice) patch.converted_invoice_id = invoice.id;
     const {error} = await sb.from('cc_quotes').update(patch).eq('id', q.id);
     if(error){ toast(error.message); btn.disabled = false; return; }
@@ -9632,11 +9769,14 @@ async function openQuoteView(quoteId){
     await reopenView();
     toast(invoice ? `Quote accepted. Invoice ${invoice.invoice_number} ${invoice.approval_status === 'approved' ? 'created and approved' : 'created and submitted for approval'}.` : 'Quote marked as accepted. Someone with Invoices access can now create the invoice.');
   };
-  document.getElementById('quote-accept')?.addEventListener('click', e=>{
-    if(!confirm(`Mark ${q.quote_number} as accepted${hasModule('invoices') ? ' and create the invoice for ' + fmt(t.total) : ''}?`)) return;
-    accept(e.target);
-  });
+  document.getElementById('quote-accept')?.addEventListener('click', ()=>document.getElementById('quote-accept-form').classList.remove('hidden'));
+  document.getElementById('quote-accept-cancel')?.addEventListener('click', ()=>document.getElementById('quote-accept-form').classList.add('hidden'));
+  document.getElementById('quote-accept-recurring')?.addEventListener('change', e=>document.getElementById('quote-accept-recurring-fields').classList.toggle('hidden', !e.target.checked));
+  document.getElementById('quote-accept-period-fill')?.addEventListener('click', ()=>{ document.getElementById('quote-accept-period').value = billingPeriodFor(document.getElementById('quote-accept-invoice-date').value, 'monthly'); });
+  document.getElementById('quote-accept-invoice-date')?.addEventListener('change', e=>{ const p = document.getElementById('quote-accept-period'); if(p && (!p.value || /^\d{1,2} \w{3} \d{4} – /.test(p.value))) p.value = billingPeriodFor(e.target.value, 'monthly'); });
+  document.getElementById('quote-accept-form')?.addEventListener('submit', e=>{ e.preventDefault(); accept(document.getElementById('quote-accept-save'), readQuoteAcceptForm()); });
   document.getElementById('quote-make-invoice')?.addEventListener('click', e=>accept(e.target));
+  attachQuoteDatesHandlers(q, reopenView);
   document.getElementById('quote-decline-btn')?.addEventListener('click', ()=>document.getElementById('quote-decline-form').classList.remove('hidden'));
   document.getElementById('quote-decline-cancel')?.addEventListener('click', ()=>document.getElementById('quote-decline-form').classList.add('hidden'));
   document.getElementById('quote-decline-form')?.addEventListener('submit', async (e)=>{
