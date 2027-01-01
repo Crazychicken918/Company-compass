@@ -714,6 +714,7 @@ function computeStatutorySummary(){
     totalUifEmployer += ps.uifEmployer;
     totalLeviablePayroll += me.salary + me.travel_allowance;
   });
+  if(state.payrollLevyBase != null) totalLeviablePayroll = state.payrollLevyBase;   // totals only: see refreshAll()
   const sdl = computeSDL(totalLeviablePayroll);
   return {
     totalPaye: round2(totalPaye), totalUifEmployee: round2(totalUifEmployee), totalUifEmployer: round2(totalUifEmployer),
@@ -1179,6 +1180,7 @@ function canSeeTab(view){
   }
   return false;
 }
+function canSeePayroll(){ return canSeeTab('payroll') || hasModule('payroll'); }
 function firstAllowedView(){
   const found = ALL_VIEWS.find(([k])=>canSeeTab(k));
   return found ? found[0] : 'tasks';
@@ -1543,6 +1545,14 @@ async function refreshAll(){
   state.creditNotes = creditNotes.data || [];
   state.employees = employees.data || [];
   state.payrollPayments = payments.data || [];
+  state.payrollLevyBase = null;
+  if(!canSeePayroll()){
+    // People who can't open Payroll never receive anyone's pay: the database gives them names for task lists,
+    // and payroll totals per pay day so the dashboard and reports still add up.
+    const [dir, tot] = await Promise.all([sb.rpc('cc_staff_directory', {p_company: cid}), sb.rpc('cc_payroll_totals', {p_company: cid})]);
+    if(!dir.error){ state.employees = dir.data || []; }
+    if(!tot.error){ state.payrollPayments = ((tot.data && tot.data.payments) || []).map((r, i)=>({...r, id:'total-' + i, company_id: cid, employee_id: null})); state.payrollLevyBase = tot.data ? Number(tot.data.monthly_leviable) || 0 : 0; }
+  }
   state.employeeTasks = tasks.data || [];
 
   const scenariosRes = await sb.from('cc_scenarios').select('*').eq('company_id', cid).order('created_at', {ascending:false});
@@ -5171,6 +5181,7 @@ async function ignoreBankTransaction(txId){
 }
 async function unmatchBankTransaction(txId){
   const tx = state.bankTransactions.find(t=>t.id===txId);
+  if(tx && tx.linked_payment_id && isPeriodLocked(tx.tx_date)){ toast(periodLockMessage()); return; }
   if(tx && (tx.matched_entry_type === 'client_credit' || tx.matched_entry_type === 'supplier_credit')){
     const c = (state.partyCredits||[]).find(x=>x.id===tx.matched_entry_id);
     if(c && creditAllocs(c.id).length){ toast('This prepayment has already been applied or refunded. Undo those allocations first.'); return; }
@@ -6676,10 +6687,12 @@ async function openLiabilityView(liabilityId){
   });
   document.querySelectorAll('[data-del-liability-payment]').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
+      const pay = (state.liabilityPaymentsAll||state.liabilityPayments||[]).find(p=>p.id===btn.dataset.delLiabilityPayment);
+      if(pay && isPeriodLocked(pay.payment_date)){ toast(periodLockMessage()); return; }
       if(!confirm('Delete this payment?')) return;
-      const pay = (state.liabilityPayments||[]).find(p=>p.id===btn.dataset.delLiabilityPayment);
+      const {error} = await sb.from('cc_liability_payments').delete().eq('id', btn.dataset.delLiabilityPayment);
+      if(error){ toast(error.message); return; }
       if(pay && pay.interest_entry_id) await sb.from('cc_entries').delete().eq('id', pay.interest_entry_id);
-      await sb.from('cc_liability_payments').delete().eq('id', btn.dataset.delLiabilityPayment);
       await refreshAll(); render();
       openLiabilityView(l.id);
     });
@@ -8222,8 +8235,11 @@ async function openSupplierInvoiceView(billId){
   });
   document.querySelectorAll('[data-del-supplier-payment]').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
+      const pay = (state.supplierInvoicePayments||[]).find(p=>p.id===btn.dataset.delSupplierPayment);
+      if(pay && isPeriodLocked(pay.payment_date)){ toast(periodLockMessage()); return; }
       if(!confirm('Delete this payment?')) return;
-      await sb.from('cc_supplier_invoice_payments').delete().eq('id', btn.dataset.delSupplierPayment);
+      const {error} = await sb.from('cc_supplier_invoice_payments').delete().eq('id', btn.dataset.delSupplierPayment);
+      if(error){ toast(error.message); return; }
       await refreshAll(); render();
       openSupplierInvoiceView(bill.id);
     });
@@ -9909,8 +9925,11 @@ async function openInvoiceView(invoiceId){
   });
   document.querySelectorAll('[data-del-invoice-payment]').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
+      const pay = (state.invoicePayments||[]).find(p=>p.id===btn.dataset.delInvoicePayment);
+      if(pay && isPeriodLocked(pay.payment_date)){ toast(periodLockMessage()); return; }
       if(!confirm('Delete this payment?')) return;
-      await sb.from('cc_invoice_payments').delete().eq('id', btn.dataset.delInvoicePayment);
+      const {error} = await sb.from('cc_invoice_payments').delete().eq('id', btn.dataset.delInvoicePayment);
+      if(error){ toast(error.message); return; }
       await refreshAll(); render();
       openInvoiceView(inv.id);
     });
@@ -11404,6 +11423,7 @@ function attachPayrollHandlers(){
     document.getElementById('payslip-print-btn')?.addEventListener('click', ()=>printPayslip());
     document.getElementById('payslip-pdf-btn')?.addEventListener('click', async ()=>{ try{ downloadPdf(await buildPayslipPdf(emp, normalizePayslipCalc(calc))); }catch(err){ toast('Could not create the PDF (' + err.message + ').'); } });
     document.getElementById('payslip-save-btn')?.addEventListener('click', async (ev)=>{
+      if(isPeriodLocked(calc.payDate)){ toast(periodLockMessage()); return; }
       ev.target.disabled = true;
       const {data: saved, error} = await sb.from('cc_payroll_payments').insert({
         employee_id: emp.id, company_id: state.company.id, pay_date: calc.payDate,
