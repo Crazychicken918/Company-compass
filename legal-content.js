@@ -2,7 +2,7 @@
    One copy of the text, used by the app (Terms / Privacy links) and by the public legal page (legal.html).
    FILL IN BEFORE LAUNCH: OPERATOR_NAME (your full legal name). Then have the text checked by someone qualified. */
 (function(){
-  const OPERATOR_NAME = 'Jared [SURNAME]';
+  const OPERATOR_NAME = 'Jared Mills';
   const CONTACT_EMAIL = 'jazzamills516@gmail.com';
   const UPDATED = '16 October 2026';
   const mail = `<a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>`;
