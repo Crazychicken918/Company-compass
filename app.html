@@ -228,6 +228,25 @@
   .payment-list{font-size:.85rem;}
   .payment-list td{padding:4px 8px;}
   #toast{position:fixed;bottom:20px;right:20px;background:var(--text);color:#fff;padding:10px 16px;border-radius:10px;font-size:.85rem;z-index:99;display:none;box-shadow:0 8px 24px -8px rgba(30,20,60,.4);}
+  #sidebar .tool-btn{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 10px;border-radius:10px;font-size:.85rem;margin-bottom:6px;}
+  #sidebar .tool-btn:hover{border-color:var(--accent);}
+  #sidebar .tool-btn svg{flex-shrink:0;}
+  #sidebar .tool-btn kbd{margin-left:auto;font:inherit;font-size:.7rem;color:var(--muted);}
+  .sidebar-tools{margin:-8px 0 12px;}
+  #search-backdrop{align-items:flex-start;padding-top:12vh;z-index:60;}
+  #search-box{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);width:100%;max-width:600px;box-shadow:0 20px 60px -20px rgba(30,20,60,.35);overflow:hidden;display:flex;flex-direction:column;max-height:70vh;}
+  #search-input{width:100%;border:none;border-bottom:1px solid var(--border);border-radius:0;padding:16px 18px;font-size:1rem;background:transparent;}
+  #search-results{overflow-y:auto;padding:6px;}
+  .search-group-name{font-size:.74rem;color:var(--muted);font-weight:600;padding:8px 10px 3px;}
+  .search-hit{display:flex;align-items:baseline;gap:10px;padding:8px 10px;border-radius:8px;cursor:pointer;}
+  .search-hit:hover{background:var(--panel2);}
+  .search-hit[aria-selected="true"]{background:var(--accent-dim);}
+  .search-hit-title{font-size:.9rem;font-weight:600;flex-shrink:0;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .search-hit-sub{font-size:.8rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}
+  .search-foot{border-top:1px solid var(--border);padding:8px 16px;font-size:.75rem;color:var(--muted);display:flex;justify-content:space-between;gap:12px;}
+  .row-found > td, details.row-found > summary, .panel.row-found{background:var(--accent-dim);transition:background .4s ease;}
+  @media print{ #search-backdrop{display:none !important;} }
+  @media (prefers-reduced-motion:reduce){ .row-found > td{transition:none;} }
   .muted-link{color:var(--muted);text-decoration:underline;cursor:pointer;font-size:.8rem;}
   #theme-toggle-global{position:fixed;top:16px;right:16px;z-index:50;background:var(--bg-elev);border:1px solid var(--border);color:var(--text);
     padding:7px 14px;border-radius:999px;font-size:.78rem;font-weight:600;box-shadow:var(--shadow);}
@@ -297,6 +316,9 @@
     </h2>
     <div class="company-name" id="sidebar-company-name">Loading…</div>
     <div class="hidden" id="sidebar-company-switch" style="margin:-10px 8px 16px;"></div>
+    <div class="sidebar-tools">
+      <button type="button" class="tool-btn" id="open-search" aria-haspopup="dialog"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>Search<kbd id="search-kbd">Ctrl K</kbd></button>
+    </div>
     <nav id="nav">
       <button data-view="dashboard" class="active"><span class="dot"></span>Dashboard</button>
       <div class="nav-group" data-nav-group="accounting">
@@ -365,6 +387,12 @@
 <div class="modal-backdrop hidden" id="attachments-modal-backdrop"><div class="modal">
   <button class="close-x" id="attachments-modal-close">✕</button>
   <div id="attachments-modal-body"></div>
+</div></div>
+
+<div class="modal-backdrop hidden" id="search-backdrop"><div id="search-box" role="dialog" aria-modal="true" aria-label="Search everything">
+  <input id="search-input" type="text" role="combobox" aria-expanded="true" aria-controls="search-results" aria-autocomplete="list" aria-label="Search" autocomplete="off" spellcheck="false" placeholder="Search clients, invoices, bills, amounts, reports">
+  <div id="search-results" role="listbox" aria-label="Results"></div>
+  <div class="search-foot"><span>Arrow keys to move, Enter to open, Esc to close</span><span id="search-status" role="status"></span></div>
 </div></div>
 
 <div id="toast"></div>
@@ -439,7 +467,7 @@ function payPeriodsPerYear(freq){
 function ageOn(dob, onDate){
   if(!dob) return null;
   const d = new Date(dob + 'T00:00:00');
-  const o = new Date((onDate || new Date().toISOString().slice(0,10)) + 'T00:00:00');
+  const o = new Date((onDate || isoLocal(new Date())) + 'T00:00:00');
   if(isNaN(d) || isNaN(o)) return null;
   let age = o.getFullYear() - d.getFullYear();
   const m = o.getMonth() - d.getMonth();
@@ -495,7 +523,7 @@ function retirementDeductionAllowed(actualContributionPeriod, preRetirementTaxab
 // Returns every figure the payslip view, the statutory summary, and IRP5 generation need.
 function computePayslip(emp, opts){
   opts = opts || {};
-  const payDate = opts.payDate || new Date().toISOString().slice(0,10);
+  const payDate = opts.payDate || isoLocal(new Date());
   const bonus = Number(opts.bonus) || 0;
   const commission = Number(opts.commission) || 0;
   const otherDeduction = Number(opts.otherDeduction) || 0;
@@ -552,20 +580,26 @@ function computePayslip(emp, opts){
   // The FULL retirement contribution is still deducted from pay; only the allowed portion
   // (capped at 27.5% of remuneration or the annual Rand cap, whichever binds) reduces the
   // income PAYE is calculated on.
-  const retirementDeduction = retirementDeductionAllowed(retirementContribution, preRetirementTaxable, periods);
-  const taxableIncomePeriod = Math.max(0, preRetirementTaxable - retirementDeduction);
-
-  const annualTaxableIncome = taxableIncomePeriod * periods;
-  const annualTaxGross = payeAnnualTaxGross(annualTaxableIncome);
   const age = ageOn(emp.date_of_birth, payDate);
   const rebate = payeTotalRebate(age);
-  const annualTaxAfterRebate = Math.max(0, annualTaxGross - rebate);
-
   const hasMedicalAid = medicalContribution > 0;
   const medicalCreditMonthlyAmt = hasMedicalAid ? medicalCreditMonthly(medicalDependants) : 0;
   const medicalCreditAnnual = medicalCreditMonthlyAmt * 12;
-  const annualTaxFinal = Math.max(0, annualTaxAfterRebate - medicalCreditAnnual);
-  const paye = round2(annualTaxFinal / periods);
+  const taxOn = income=>{ const gross = payeAnnualTaxGross(income), afterRebate = Math.max(0, gross - rebate); return {gross, afterRebate, final: Math.max(0, afterRebate - medicalCreditAnnual)}; };
+  // Regular pay is annualised. A once-off bonus is an "annual payment" (SARS employer guide): it is added once
+  // to the year's regular pay, and the extra tax it causes is deducted in full in the period it is paid.
+  const regularTaxable = preRetirementTaxable - bonus;
+  const regularDeduction = retirementDeductionAllowed(retirementContribution, regularTaxable, periods);
+  const regularAnnual = Math.max(0, regularTaxable - regularDeduction) * periods;
+  const deductionWithBonus = bonus > 0 ? retirementDeductionAllowed(retirementContribution * periods, regularTaxable * periods + bonus, 1) : regularDeduction * periods;
+  const extraDeduction = Math.max(0, deductionWithBonus - regularDeduction * periods);
+  const retirementDeduction = regularDeduction + extraDeduction;
+  const taxableIncomePeriod = Math.max(0, preRetirementTaxable - retirementDeduction);
+  const annualTaxableIncome = Math.max(0, regularAnnual + bonus - extraDeduction);
+  const regularTax = taxOn(regularAnnual), fullTax = taxOn(annualTaxableIncome);
+  const annualTaxGross = fullTax.gross, annualTaxAfterRebate = fullTax.afterRebate, annualTaxFinal = fullTax.final;
+  const bonusPaye = bonus ? round2(annualTaxFinal - regularTax.final) : 0;
+  const paye = round2(regularTax.final / periods + bonusPaye);
 
   const uif = computeUIF(basic + travelAllowance + bonus + commission, periods);
 
@@ -581,7 +615,7 @@ function computePayslip(emp, opts){
     annualTaxableIncome, annualTaxGross, rebate, annualTaxAfterRebate,
     medicalContribution, medicalDependants, medicalCreditMonthly: medicalCreditMonthlyAmt,
     medicalCreditAnnual, medicalCreditPeriod: round2(medicalCreditAnnual / periods),
-    annualTaxFinal, paye,
+    annualTaxFinal, paye, bonusPaye,
     uifEmployee: uif.employee, uifEmployer: uif.employer, uifBase: uif.base,
     otherDeduction, otherDeductionNote,
     totalDeductions, netPay,
@@ -747,8 +781,8 @@ function last6MonthsRange(){
   const months = [];
   for(let i=5;i>=0;i--){
     const d = new Date(now.getFullYear(), now.getMonth()-i, 1);
-    const start = d.toISOString().slice(0,10);
-    const end = new Date(d.getFullYear(), d.getMonth()+1, 0).toISOString().slice(0,10);
+    const start = isoLocal(d);
+    const end = isoLocal(new Date(d.getFullYear(), d.getMonth()+1, 0));
     months.push({label: d.toLocaleString(undefined,{month:'short',year:'2-digit'}), start, end});
   }
   return months;
@@ -861,7 +895,7 @@ function futureMonthRange(monthsAhead){
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth() + monthsAhead, 1);
   const end = new Date(now.getFullYear(), now.getMonth() + monthsAhead + 1, 0);
-  const iso = d => d.toISOString().slice(0,10);
+  const iso = isoLocal;
   return { start: iso(start), end: iso(end), label: start.toLocaleString(undefined, {month:'long', year:'numeric'}) };
 }
 // Cash Budget scenario: a hybrid auto-fill. Generates editable cc_scenario_cashflows-shaped lines
@@ -892,7 +926,7 @@ function generateCashBudgetLines(monthsCount){
   for(let k=1; k<=3; k++){
     const rs = new Date(today.getFullYear(), today.getMonth()-k, 1);
     const re = new Date(today.getFullYear(), today.getMonth()-k+1, 0);
-    const iso = d=>d.toISOString().slice(0,10);
+    const iso = isoLocal;
     payrollTrailingTotal += computePL(iso(rs), iso(re)).payrollCost;
     payrollTrailingMonths++;
   }
@@ -1008,7 +1042,7 @@ let state = {
   scenarioDetailId: null,  // scenario id currently expanded for editing, or null = list view
   scenarioNewCategory: null, // category chosen in the "new scenario" modal, or null = modal closed
   scenarioCompareIds: [],  // scenario ids currently selected for side-by-side comparison
-  monthlyAccountsMonth: new Date().toISOString().slice(0,7), // 'YYYY-MM', for the Monthly Accounts report
+  monthlyAccountsMonth: isoLocal(new Date()).slice(0,7), // 'YYYY-MM', for the Monthly Accounts report
   companyTaxFYOffset: 0, // 0 = current financial year, -1/+1 = previous/next, for the Company Tax report tab
   coidaTaxYearLabel: null // selected COIDA assessment year label; null = default to the current tax year
 };
@@ -3268,7 +3302,7 @@ function salesAccountSelect(selected){
   return `<select class="ii-account" aria-label="Sales account">${salesAccounts().map(a=>`<option value="${escHtml(a.key)}" ${a.key === key ? 'selected' : ''}>${escHtml(a.code)} ${escHtml(a.name)}</option>`).join('')}</select>`;
 }
 function revenueSplit(items, net){
-  const lines = (items||[]).map(it=>({key: validSalesKey(it.account_key), w: (Number(it.quantity)||0) * (Number(it.unit_price)||0)})).filter(l=>l.w > 0);
+  const lines = (items||[]).map(it=>({key: validSalesKey(it.account_key), w: lineExclVat(it)})).filter(l=>l.w > 0);
   const totalW = lines.reduce((a,l)=>a + l.w, 0);
   if(!lines.length || totalW <= 0) return [['REV', net]];
   const byKey = {};
@@ -5099,7 +5133,7 @@ function renderBankFeed(){
         const suggestions = suggestedMatchesFor(t);
         const rule = bankRuleFor(t);
         return `
-        <div class="panel" style="margin:0 0 10px;padding:10px 12px;border-top:3px solid ${Number(t.amount)>=0?'var(--c-revenue)':'var(--c-expenses)'};">
+        <div class="panel" data-row="bankline:${t.id}" style="margin:0 0 10px;padding:10px 12px;border-top:3px solid ${Number(t.amount)>=0?'var(--c-revenue)':'var(--c-expenses)'};">
           <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div><strong>${t.tx_date}</strong> — ${t.description||'(no description)'}</div>
             <div style="font-weight:600;">${fmt(Math.abs(Number(t.amount)))} ${Number(t.amount)>=0?'in':'out'}</div>
@@ -5536,9 +5570,9 @@ function vatFromLedger(){
 function vatFor(asOf){
   const inRange = e => !asOf || e.entry_date <= asOf;
   const vatCollected = state.entries.filter(e=>e.type==='revenue' && e.vat_applicable && inRange(e))
-    .reduce((s,e)=> s + Number(e.amount) - Number(e.amount)/(1+VAT_RATE), 0);
+    .reduce((s,e)=> s + entryVatSplit(e).vat, 0);
   const vatPaid = state.entries.filter(e=>e.type==='expense' && e.vat_applicable && inRange(e))
-    .reduce((s,e)=> s + Number(e.amount) - Number(e.amount)/(1+VAT_RATE), 0);
+    .reduce((s,e)=> s + entryVatSplit(e).vat, 0);
   return {vatCollected, vatPaid, vatPayable: vatCollected - vatPaid};
 }
 // VAT201 period scoping: SARS Category A periods end Jan/Mar/May/Jul/Sep/Nov, Category B end Feb/Apr/Jun/Aug/Oct/Dec.
@@ -5550,11 +5584,11 @@ function vatPeriodsFor(category, count){
     endMonths.forEach(em => {
       const endDate = new Date(y, em+1, 0);
       const startDate = new Date(y, em-1, 1);
-      list.push({ start: startDate.toISOString().slice(0,10), end: endDate.toISOString().slice(0,10), endDate });
+      list.push({ start: isoLocal(startDate), end: isoLocal(endDate), endDate });
     });
   }
   list.sort((a,b)=> b.endDate - a.endDate);
-  const todayIsoVal = today.toISOString().slice(0,10);
+  const todayIsoVal = isoLocal(today);
   return list.filter(p => p.start <= todayIsoVal).slice(0, count).map(p => ({
     start: p.start, end: p.end,
     label: `${new Date(p.start+'T00:00:00').toLocaleDateString('en-ZA',{month:'short',day:'numeric'})} – ${new Date(p.end+'T00:00:00').toLocaleDateString('en-ZA',{month:'short',day:'numeric',year:'numeric'})}`,
@@ -5563,9 +5597,9 @@ function vatPeriodsFor(category, count){
 function vatForPeriod(from, to){
   const inRange = e => (!from || e.entry_date >= from) && (!to || e.entry_date <= to);
   const vatCollected = round2(state.entries.filter(e=>e.type==='revenue' && e.vat_applicable && inRange(e))
-    .reduce((s,e)=> s + Number(e.amount) - Number(e.amount)/(1+VAT_RATE), 0));
+    .reduce((s,e)=> s + entryVatSplit(e).vat, 0));
   const vatPaid = round2(state.entries.filter(e=>e.type==='expense' && e.vat_applicable && inRange(e))
-    .reduce((s,e)=> s + Number(e.amount) - Number(e.amount)/(1+VAT_RATE), 0));
+    .reduce((s,e)=> s + entryVatSplit(e).vat, 0));
   return {vatCollected, vatPaid, vatPayable: round2(vatCollected - vatPaid)};
 }
 
@@ -5664,7 +5698,7 @@ function renderEntries(type){
     <div class="grid"><div class="card" style="--accent-c:${accent};"><h3>Total ${label}</h3><div class="value">${fmt(total)}</div></div></div>
     <div class="panel">
       ${rows.length ? `<table><thead><tr><th>Date</th><th>Description</th>${type==='expense'?'<th>Category</th>':''}<th>Amount</th><th>Source</th><th>Tags</th><th>VAT</th><th>Recurring</th><th>Docs</th>${canEdit?'<th></th>':''}</tr></thead><tbody>
-        ${rows.map(e=>`<tr>
+        ${rows.map(e=>`<tr data-row="entry:${e.id}">
           <td>${e.entry_date}</td>
           <td>${e.description}</td>
           ${type==='expense'?`<td>${e.expense_category==='cost_of_sales'?'Cost of Sales':'Operating'}</td>`:''}
@@ -5736,7 +5770,7 @@ function attachEntryHandlers(type){
   const backdrop = document.getElementById('entry-modal-backdrop');
   if(addBtn){
     addBtn.addEventListener('click', ()=>{
-      document.getElementById('entry-date').value = new Date().toISOString().slice(0,10);
+      document.getElementById('entry-date').value = isoLocal(new Date());
       document.getElementById('entry-attachment-file').value = '';
       backdrop.classList.remove('hidden');
     });
@@ -5859,7 +5893,7 @@ function renderAssets(){
           const disposed = !!a.disposed_date;
           const canRun = canEdit && !disposed && !a.is_current && md && assetNBV(a) > Number(a.residual_value||0) && a.last_depreciation_run !== todayIso();
           const typeLabel = disposed ? `Disposed ${a.disposed_date}` : (a.is_current ? 'Current' : `Fixed · ${depreciationMethodLabel(a.depreciation_method)}`);
-          return `<tr${disposed?' style="opacity:.65;"':''}><td>${a.description}</td><td>${a.category||'—'}</td><td>${fmt(a.value)}</td><td>${typeLabel}</td><td>${a.purchase_date||'—'}</td><td>${md!==null?fmt(md):'—'}</td><td>${fmt(Number(a.accumulated_depreciation||0))}</td><td>${a.is_current?'—':fmt(assetNBV(a))}</td>${canEdit?`<td>
+          return `<tr data-row="asset:${a.id}"${disposed?' style="opacity:.65;"':''}><td>${a.description}</td><td>${a.category||'—'}</td><td>${fmt(a.value)}</td><td>${typeLabel}</td><td>${a.purchase_date||'—'}</td><td>${md!==null?fmt(md):'—'}</td><td>${fmt(Number(a.accumulated_depreciation||0))}</td><td>${a.is_current?'—':fmt(assetNBV(a))}</td>${canEdit?`<td>
             ${canRun?`<button class="btn small secondary" data-run-depr="${a.id}">Run Depreciation</button>`:''}
             ${(!a.is_current && !disposed) ? `<button class="btn small secondary" data-dispose-asset="${a.id}">Dispose</button>` : ''}
             ${disposed && isAdmin() ? `<button class="btn small secondary" data-undo-dispose="${a.id}">Undo disposal</button>` : ''}
@@ -6051,7 +6085,7 @@ function renderLiabilities(){
     <div class="grid"><div class="card" style="--accent-c:var(--c-liabilities);"><h3>Total Liabilities</h3><div class="value negative">${fmt(total)}</div></div></div>
     <div class="panel">
       ${state.liabilities.length ? `<table><thead><tr><th>Description</th><th>Type</th><th>Amount</th><th>Balance</th><th>Rate</th><th>Term</th><th>Due Date</th><th>Current?</th><th></th></tr></thead><tbody>
-        ${state.liabilities.map(l=>`<tr><td>${l.description}</td><td>${l.type}</td><td>${fmt(l.amount)}</td><td>${fmt(liabilityBalance(l).balance)}</td><td>${l.interest_rate?l.interest_rate+'%':'—'}</td><td>${l.term_months?l.term_months+' mo':'—'}</td><td>${l.due_date||'—'}</td><td>${l.is_current?'Yes':'No'}</td><td><button type="button" class="btn small secondary" data-view-liability="${l.id}">Payments</button>${canEdit?` <button class="btn small danger" data-del-liability="${l.id}">Delete</button>`:''}</td></tr>`).join('')}
+        ${state.liabilities.map(l=>`<tr data-row="liability:${l.id}"><td>${l.description}</td><td>${l.type}</td><td>${fmt(l.amount)}</td><td>${fmt(liabilityBalance(l).balance)}</td><td>${l.interest_rate?l.interest_rate+'%':'—'}</td><td>${l.term_months?l.term_months+' mo':'—'}</td><td>${l.due_date||'—'}</td><td>${l.is_current?'Yes':'No'}</td><td><button type="button" class="btn small secondary" data-view-liability="${l.id}">Payments</button>${canEdit?` <button class="btn small danger" data-del-liability="${l.id}">Delete</button>`:''}</td></tr>`).join('')}
       </tbody></table>` : `<div class="empty">No liabilities recorded yet.</div>`}
     </div>
     <div class="modal-backdrop hidden" id="liability-view-backdrop"><div class="modal" id="liability-view-content"></div></div>
@@ -6151,7 +6185,7 @@ async function openLiabilityView(liabilityId){
   backdrop.classList.remove('hidden');
   document.getElementById('liability-view-close').addEventListener('click', ()=>backdrop.classList.add('hidden'));
   document.getElementById('add-liability-payment-btn')?.addEventListener('click', ()=>{
-    document.getElementById('liability-payment-date').value = new Date().toISOString().slice(0,10);
+    document.getElementById('liability-payment-date').value = isoLocal(new Date());
     document.getElementById('liability-payment-form').classList.remove('hidden');
   });
   document.getElementById('liability-payment-form')?.addEventListener('submit', async (e)=>{
@@ -6266,6 +6300,26 @@ function ledgerSplitVat(amount, vatApplicable){
   const vat = round2(a - a/(1+VAT_RATE));
   return {gross:a, net: round2(a - vat), vat};
 }
+// The part of an invoice, bill or credit note's total that carries VAT (1 = every line, 0 = none), from its own
+// lines, so a document that mixes VAT and non-VAT lines is booked with VAT on the VAT lines only. Discount
+// lines are negative and reduce the side they belong to.
+function docVatShare(items){
+  const total = docTotal(items), withVat = docTotal((items||[]).filter(it=>it.vat_applicable));
+  return Math.abs(total) < 0.005 ? (withVat ? 1 : 0) : withVat / total;
+}
+function splitVatByShare(amount, share){
+  const a = round2(Number(amount)||0);
+  if(share === 1 || share === 0) return ledgerSplitVat(a, share === 1);
+  const vat = round2(a * share - a * share/(1+VAT_RATE));
+  return {gross:a, net: round2(a - vat), vat};
+}
+// VAT split of a revenue or expense entry. An entry made from an invoice or bill follows that document's lines.
+function entryVatSplit(e){
+  const items = e.source_invoice_id ? (state.invoiceItems||{})[e.source_invoice_id] : e.source_supplier_invoice_id ? (state.supplierInvoiceItems||{})[e.source_supplier_invoice_id] : null;
+  if(e.vat_applicable && items && items.length) return splitVatByShare(e.amount, docVatShare(items));
+  return ledgerSplitVat(e.amount, e.vat_applicable);
+}
+function lineExclVat(it){ return (Number(it.quantity)||0) * (Number(it.unit_price)||0) / (it.vat_applicable ? 1+VAT_RATE : 1); }
 function ledgerStockLike(a){ return /stock|inventory/i.test((a && a.category) || ''); }
 
 // Same day-of-month, k months later (clipped to the end of shorter months).
@@ -6359,7 +6413,7 @@ function buildLedger(){
   (state.entries||[]).forEach(e=>{
     if(isJournalEntry(e)) return;
     const tags = e.tags || [];
-    const {gross, net, vat} = ledgerSplitVat(e.amount, e.vat_applicable);
+    const {gross, net, vat} = entryVatSplit(e);
     if(e.type === 'revenue'){
       if(e.source_invoice_id) post(e.entry_date, 'Invoice', e.description, [['AR', gross], ...revenueSplit((state.invoiceItems||{})[e.source_invoice_id], net).map(([k, v])=>[k, -v]), ['VAT', -vat]]);
       else post(e.entry_date, 'Revenue', e.description, [['BANK', gross],['REV', -net],['VAT', -vat]], e.id);
@@ -6376,10 +6430,10 @@ function buildLedger(){
           // the P&L only when the stock is sold (Cost of Sales above), so it is never expensed twice.
           // Lines for a service or non-stock item with its own cost-of-sales account go to that account.
           const billItems = (state.supplierInvoiceItems||{})[e.source_supplier_invoice_id] || [];
-          const billTotal = docTotal(billItems);
+          const billTotal = billItems.reduce((a, it)=>a + lineExclVat(it), 0);
           const lineTarget = it=>{ const si = it.stock_item_id && (state.stockItems||[]).find(s=>s.id===it.stock_item_id); if(!si) return key; if(isStockItem(si)) return 'INV'; return si.cos_account_key ? validCosKey(si.cos_account_key) : key; };
           const byTarget = {};
-          billItems.forEach(it=>{ const g = (Number(it.quantity)||0)*(Number(it.unit_price)||0); if(g > 0){ const t = lineTarget(it); byTarget[t] = (byTarget[t]||0) + g; } });
+          billItems.forEach(it=>{ const g = lineExclVat(it); if(g > 0){ const t = lineTarget(it); byTarget[t] = (byTarget[t]||0) + g; } });
           const targets = Object.keys(byTarget).filter(t=>t !== key);
           let left = net; const split = [];
           if(billTotal > 0) targets.forEach(t=>{ const amt = round2(net * Math.min(1, byTarget[t] / billTotal)); split.push([t, amt]); left = round2(left - amt); });
@@ -6399,7 +6453,7 @@ function buildLedger(){
   });
   (state.creditNotes||[]).filter(cn=>cn.approval_status==='approved' && cn.status==='issued').forEach(cn=>{
     const items = (state.creditNoteItems||{})[cn.id] || [];
-    const {gross, net, vat} = ledgerSplitVat(docTotal(items), items.some(it=>it.vat_applicable));
+    const {gross, net, vat} = splitVatByShare(docTotal(items), docVatShare(items));
     post(cn.issue_date, 'Credit Note', `Credit note ${cn.credit_note_number}`, [...revenueSplit(items, net), ['VAT', vat], ['AR', -gross]]);
   });
 
@@ -6411,7 +6465,7 @@ function buildLedger(){
   });
   (state.supplierCreditNotes||[]).filter(cn=>cn.approval_status==='approved' && cn.status==='issued').forEach(cn=>{
     const items = (state.supplierCreditNoteItems||{})[cn.id] || [];
-    const {gross, net, vat} = ledgerSplitVat(docTotal(items), items.some(it=>it.vat_applicable));
+    const {gross, net, vat} = splitVatByShare(docTotal(items), docVatShare(items));
     post(cn.issue_date, 'Supplier Credit Note', `Supplier credit note ${cn.credit_note_number}`, [['AP', gross],['OPEX', -net],['VAT', -vat]]);
   });
 
@@ -6515,7 +6569,8 @@ function buildLedger(){
   (state.invoiceWriteoffs||[]).forEach(w=>{
     const inv = (state.invoices||[]).find(i=>i.id===w.invoice_id);
     const gross = round2(Number(w.amount)||0);
-    const vat = w.vat_adjust ? round2(gross - gross/(1+VAT_RATE)) : 0;
+    const wItems = (state.invoiceItems||{})[w.invoice_id] || [];
+    const vat = w.vat_adjust ? splitVatByShare(gross, wItems.length ? docVatShare(wItems) : 1).vat : 0;
     post(w.write_off_date, 'Bad Debt', `Bad debt written off${inv ? ' — '+inv.invoice_number : ''}`, [['BADDEBT', gross - vat],['VAT', vat],['AR', -gross]], w.id);
   });
 
@@ -6872,7 +6927,7 @@ function renderManualJournals(){
       const debits = lines.filter(l=>l.side==='debit').reduce((s,l)=>s+Number(l.amount),0);
       const credits = lines.filter(l=>l.side==='credit').reduce((s,l)=>s+Number(l.amount),0);
       return `
-      <details class="collapsible">
+      <details data-row="journal:${j.id}" class="collapsible">
         <summary>${j.journal_date} — ${j.description} (${fmt(debits)}) ${approvalPill(j)}${j.kind==='year_end_close' ? ' <span class="tag-pill">year-end close</span>' : ''}${j.auto_reverse && j.reverse_date ? ` <span class="tag-pill">reverses ${j.reverse_date}</span>` : ''}${j.recur_monthly ? ` <span class="tag-pill">monthly until ${j.recur_until||'—'}</span>` : ''}</summary>
         <div class="panel">
           <table><thead><tr><th>Account</th><th>Debit</th><th>Credit</th><th>Memo</th></tr></thead><tbody>
@@ -7026,7 +7081,7 @@ function attachManualJournalHandlers(){
   if(!canCreate) return;
   const backdrop = document.getElementById('journal-modal-backdrop');
   document.getElementById('add-journal-btn')?.addEventListener('click', ()=>{
-    document.getElementById('journal-date').value = new Date().toISOString().slice(0,10);
+    document.getElementById('journal-date').value = isoLocal(new Date());
     document.getElementById('journal-description').value = '';
     document.getElementById('journal-lines-body').innerHTML = manualJournalLineRow() + manualJournalLineRow();
     document.getElementById('journal-attachment-file').value = '';
@@ -7256,7 +7311,7 @@ function renderSupplierInvoices(){
     <div class="panel">
       <h3 style="margin-top:0;">Suppliers</h3>
       ${state.suppliers.length ? `<table><thead><tr><th>Name</th><th>Reg no / VAT</th><th>Email</th><th>Phone</th><th>Terms</th><th>Prepaid</th>${canEdit?'<th></th>':''}</tr></thead><tbody>
-        ${state.suppliers.map(s=>`<tr><td>${escHtml(s.name)}${s.contact_person ? `<div style="font-size:.75rem;color:var(--muted);">${escHtml(s.contact_person)}</div>` : ''}</td><td style="font-size:.82rem;">${escHtml(s.registration_number||'—')}${s.vat_number ? `<div style="color:var(--muted);">VAT ${escHtml(s.vat_number)}</div>` : ''}</td><td>${s.email||'—'}</td><td>${s.phone||'—'}</td><td style="font-size:.82rem;">${escHtml(partyTermsLabel(s))}</td><td>${partyCreditsFor('supplier', s.id).length ? `<button class="btn small secondary" data-credits="supplier|${s.id}">${fmt(partyCreditBalance('supplier', s.id))}</button>` : '—'}</td>${canEdit?`<td><button class="btn small secondary" data-edit-supplier="${s.id}">Edit</button> <button class="btn small secondary" data-new-prepay="supplier|${s.id}">Prepayment</button> <button class="btn small danger" data-del-supplier="${s.id}">Delete</button></td>`:''}</tr>`).join('')}
+        ${state.suppliers.map(s=>`<tr data-row="supplier:${s.id}"><td>${escHtml(s.name)}${s.contact_person ? `<div style="font-size:.75rem;color:var(--muted);">${escHtml(s.contact_person)}</div>` : ''}</td><td style="font-size:.82rem;">${escHtml(s.registration_number||'—')}${s.vat_number ? `<div style="color:var(--muted);">VAT ${escHtml(s.vat_number)}</div>` : ''}</td><td>${s.email||'—'}</td><td>${s.phone||'—'}</td><td style="font-size:.82rem;">${escHtml(partyTermsLabel(s))}</td><td>${partyCreditsFor('supplier', s.id).length ? `<button class="btn small secondary" data-credits="supplier|${s.id}">${fmt(partyCreditBalance('supplier', s.id))}</button>` : '—'}</td>${canEdit?`<td><button class="btn small secondary" data-edit-supplier="${s.id}">Edit</button> <button class="btn small secondary" data-new-prepay="supplier|${s.id}">Prepayment</button> <button class="btn small danger" data-del-supplier="${s.id}">Delete</button></td>`:''}</tr>`).join('')}
       </tbody></table>` : `<div class="empty">No suppliers yet.</div>`}
     </div>
     ${purchaseOrdersPanel()}
@@ -7446,7 +7501,7 @@ function attachSupplierInvoiceHandlers(){
     document.getElementById('supplier-invoice-notes').value = '';
     document.getElementById('supplier-invoice-due-date').value = '';
     document.getElementById('supplier-invoice-number').value = nextSupplierBillNumber();
-    document.getElementById('supplier-invoice-issue-date').value = new Date().toISOString().slice(0,10);
+    document.getElementById('supplier-invoice-issue-date').value = isoLocal(new Date());
     document.getElementById('supplier-invoice-items-body').innerHTML = invoiceItemRowWithStock();
     document.getElementById('supplier-invoice-attachment-file').value = '';
     billDueFromTerms(true);
@@ -7551,7 +7606,7 @@ function attachSupplierInvoiceHandlers(){
   document.getElementById('add-supplier-creditnote-btn')?.addEventListener('click', ()=>{
     if(!state.suppliers.length){ toast('Add a supplier first.'); return; }
     document.getElementById('supplier-creditnote-number').value = nextSupplierCreditNoteNumber();
-    document.getElementById('supplier-creditnote-issue-date').value = new Date().toISOString().slice(0,10);
+    document.getElementById('supplier-creditnote-issue-date').value = isoLocal(new Date());
     document.getElementById('supplier-creditnote-items-body').innerHTML = invoiceItemRow();
     document.getElementById('supplier-creditnote-attachment-file').value = '';
     cnBackdrop.classList.remove('hidden');
@@ -7693,7 +7748,7 @@ async function openSupplierInvoiceView(billId){
   document.getElementById('supplier-invoice-view-close').addEventListener('click', ()=>backdrop.classList.add('hidden'));
   attachDocCreditHandlers('bill', bill, ()=>openSupplierInvoiceView(bill.id));
   document.getElementById('add-supplier-payment-btn')?.addEventListener('click', ()=>{
-    document.getElementById('supplier-payment-date').value = new Date().toISOString().slice(0,10);
+    document.getElementById('supplier-payment-date').value = isoLocal(new Date());
     document.getElementById('supplier-payment-form').classList.remove('hidden');
   });
   if(isForeign) wireFxPaymentPreview({kind:'AP', currency: bill.currency, docRate, foreignId:'supplier-payment-foreign', amountId:'supplier-payment-amount', noteId:'supplier-payment-fx-note', btnId:'supplier-payment-suggest', dateId:'supplier-payment-date'});
@@ -7882,7 +7937,7 @@ function renderStock(){
     <div class="panel">
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;"><label style="font-size:.85rem;color:var(--muted);">Show</label><select id="item-type-filter" style="width:auto;"><option value="">All items</option>${ITEM_TYPES.map(([v, l])=>`<option value="${v}" ${v === f ? 'selected' : ''}>${l.replace(' (tracks quantity)', 's').replace(/([^s])$/, '$1s')}</option>`).join('')}</select></div>
       ${list.length ? `<table><thead><tr><th>Item</th><th>Type</th><th style="text-align:right;">Selling price</th><th>Revenue account</th><th style="text-align:right;">Cost</th><th>Cost-of-sales account</th><th style="text-align:right;">On hand</th>${canEdit?'<th></th>':''}</tr></thead><tbody>
-        ${list.map(s=>`<tr${s.active === false ? ' style="opacity:.55;"' : ''}><td>${escHtml(s.name)}${s.sku ? `<div style="font-size:.72rem;color:var(--muted);">${escHtml(s.sku)}</div>` : ''}${s.active === false ? '<div style="font-size:.72rem;color:var(--muted);">Inactive</div>' : ''}</td><td>${itemTypeLabel(s.item_type)}</td>
+        ${list.map(s=>`<tr data-row="item:${s.id}"${s.active === false ? ' style="opacity:.55;"' : ''}><td>${escHtml(s.name)}${s.sku ? `<div style="font-size:.72rem;color:var(--muted);">${escHtml(s.sku)}</div>` : ''}${s.active === false ? '<div style="font-size:.72rem;color:var(--muted);">Inactive</div>' : ''}</td><td>${itemTypeLabel(s.item_type)}</td>
           <td style="text-align:right;">${Number(s.sale_price) ? fmt(s.sale_price) : '—'}</td><td style="font-size:.8rem;">${escHtml(accountNameFor(validSalesKey(s.revenue_account_key)))}</td>
           <td style="text-align:right;">${Number(s.unit_cost) ? fmt(s.unit_cost) : '—'}</td><td style="font-size:.8rem;">${escHtml(accountNameFor(validCosKey(s.cos_account_key)))}</td>
           <td style="text-align:right;">${isStockItem(s) ? s.qty_on_hand : '—'}</td>
@@ -8095,7 +8150,7 @@ function renderClients(){
     <p class="section-caption">The people and companies you invoice.</p>
     <div class="panel">
       ${state.clients.length ? clientGroupFilterHtml() + clientTableSections().map(([grp, list])=>`${grp!==null ? `<h4 class="client-group-head">${grp ? escHtml(grp) : 'No group'} <span style="color:var(--muted);font-weight:400;">(${list.length})</span></h4>` : ''}<table><thead><tr><th>Name</th><th>Ref</th><th>Email</th><th>Phone</th><th>Terms</th><th>Credit</th><th></th></tr></thead><tbody>
-        ${list.map(c=>`<tr><td>${escHtml(c.name)}${c.contact_person ? `<div style="font-size:.75rem;color:var(--muted);">${escHtml(c.contact_person)}</div>` : ''}</td><td>${escHtml(c.account_ref||'—')}</td><td>${c.email||'—'}</td><td>${c.phone||'—'}</td><td style="font-size:.82rem;">${escHtml(partyTermsLabel(c))}</td><td>${partyCreditsFor('client', c.id).length ? `<button class="btn small secondary" data-credits="client|${c.id}">${fmt(partyCreditBalance('client', c.id))}</button>` : '—'}</td><td><button class="btn small secondary" data-statement-client="${c.id}">Statement</button>${hasModule('invoices') ? ` <button class="btn small secondary" data-new-prepay="client|${c.id}">Prepayment</button>` : ''}${canEdit ? ` <label style="display:inline-flex;align-items:center;gap:4px;font-size:.78rem;color:var(--muted);" title="Automatic overdue reminders"><input type="checkbox" style="width:auto;" data-client-reminders="${c.id}" ${c.no_reminders ? '' : 'checked'}> Reminders</label>` : ''}${canEdit?` <button class="btn small secondary" data-edit-client="${c.id}">Edit</button> <button class="btn small danger" data-del-client="${c.id}">Delete</button>`:''}</td></tr>`).join('')}
+        ${list.map(c=>`<tr data-row="client:${c.id}"><td>${escHtml(c.name)}${c.contact_person ? `<div style="font-size:.75rem;color:var(--muted);">${escHtml(c.contact_person)}</div>` : ''}</td><td>${escHtml(c.account_ref||'—')}</td><td>${c.email||'—'}</td><td>${c.phone||'—'}</td><td style="font-size:.82rem;">${escHtml(partyTermsLabel(c))}</td><td>${partyCreditsFor('client', c.id).length ? `<button class="btn small secondary" data-credits="client|${c.id}">${fmt(partyCreditBalance('client', c.id))}</button>` : '—'}</td><td><button class="btn small secondary" data-statement-client="${c.id}">Statement</button>${hasModule('invoices') ? ` <button class="btn small secondary" data-new-prepay="client|${c.id}">Prepayment</button>` : ''}${canEdit ? ` <label style="display:inline-flex;align-items:center;gap:4px;font-size:.78rem;color:var(--muted);" title="Automatic overdue reminders"><input type="checkbox" style="width:auto;" data-client-reminders="${c.id}" ${c.no_reminders ? '' : 'checked'}> Reminders</label>` : ''}${canEdit?` <button class="btn small secondary" data-edit-client="${c.id}">Edit</button> <button class="btn small danger" data-del-client="${c.id}">Delete</button>`:''}</td></tr>`).join('')}
       </tbody></table>`).join('') : `<div class="empty">No clients yet.</div>`}
     </div>
     ${clientStatementModal()}
@@ -8535,7 +8590,7 @@ function nextInvoiceNumber(){
 function addMonthsIso(dateStr, months){
   const d = new Date(dateStr + 'T00:00:00');
   d.setMonth(d.getMonth() + months);
-  return d.toISOString().slice(0,10);
+  return isoLocal(d);
 }
 function nextRecurrenceDate(fromDateStr, frequency){
   if(!fromDateStr) return null;
@@ -8549,7 +8604,7 @@ function nextRecurrenceDate(fromDateStr, frequency){
 }
 async function generateDueRecurringInvoices(){
   if(!canApprove() && !hasModule('invoices')) return 0; // only attempt if this user could plausibly create invoices
-  const today = new Date().toISOString().slice(0,10);
+  const today = isoLocal(new Date());
   const due = state.invoices.filter(i=>
     i.is_recurring &&
     i.approval_status === 'approved' &&   // a draft, unapproved or rejected template doesn't repeat yet
@@ -9348,7 +9403,7 @@ async function openInvoiceView(invoiceId){
     await refreshAll(); render(); openInvoiceView(inv.id); toast('Invoice emailed to ' + to + '.' + (wantPdf && !pdfAtt ? ' (The PDF could not be created, so it went without an attachment.)' : ''));
   });
   document.getElementById('add-invoice-payment-btn')?.addEventListener('click', ()=>{
-    document.getElementById('invoice-payment-date').value = new Date().toISOString().slice(0,10);
+    document.getElementById('invoice-payment-date').value = isoLocal(new Date());
     document.getElementById('invoice-payment-form').classList.remove('hidden');
   });
   document.getElementById('add-writeoff-btn')?.addEventListener('click', ()=>{
@@ -9891,7 +9946,7 @@ function attachCreditNoteHandlers(){
   const backdrop = document.getElementById('creditnote-modal-backdrop');
   document.getElementById('add-creditnote-btn')?.addEventListener('click', ()=>{
     document.getElementById('creditnote-number').value = nextCreditNoteNumber();
-    document.getElementById('creditnote-issue-date').value = new Date().toISOString().slice(0,10);
+    document.getElementById('creditnote-issue-date').value = isoLocal(new Date());
     document.getElementById('creditnote-items-body').innerHTML = invoiceItemRow(weAreVatRegistered(), {salesAccount:true});
     document.getElementById('creditnote-currency').value = 'ZAR';
     document.getElementById('creditnote-exchange-rate').value = '1';
@@ -10518,7 +10573,7 @@ function renderPayroll(){
     <div class="panel">
       <h3 style="margin-top:0;">Employees</h3>
       ${state.employees.length ? `<table><thead><tr><th>Name</th><th>Role</th><th>Basic Salary</th><th>Frequency</th><th>Active</th>${canEdit?'<th></th>':''}</tr></thead><tbody>
-        ${state.employees.map(e=>`<tr><td>${escHtml(e.name)}${isCommissionWorker(e) ? ' <span class="tag-pill">Commission · no PAYE</span>' : ''}${commissionRulesFor(e.id).filter(r=>['active','future'].includes(commissionRuleStatus(r).key)).length ? `<div style="font-size:.72rem;color:var(--muted);">${commissionRulesFor(e.id).filter(r=>['active','future'].includes(commissionRuleStatus(r).key)).length} commission rule(s)</div>` : ''}</td><td>${escHtml(e.role_title||'—')}</td><td>${fmt(e.salary)}</td><td>${e.pay_frequency}</td><td>${e.active?'Yes':'No'}</td>
+        ${state.employees.map(e=>`<tr data-row="employee:${e.id}"><td>${escHtml(e.name)}${isCommissionWorker(e) ? ' <span class="tag-pill">Commission · no PAYE</span>' : ''}${commissionRulesFor(e.id).filter(r=>['active','future'].includes(commissionRuleStatus(r).key)).length ? `<div style="font-size:.72rem;color:var(--muted);">${commissionRulesFor(e.id).filter(r=>['active','future'].includes(commissionRuleStatus(r).key)).length} commission rule(s)</div>` : ''}</td><td>${escHtml(e.role_title||'—')}</td><td>${fmt(e.salary)}</td><td>${e.pay_frequency}</td><td>${e.active?'Yes':'No'}</td>
         ${canEdit?`<td style="white-space:nowrap;">
           <button class="btn small secondary" data-edit-employee="${e.id}">Edit</button>
           <button class="btn small secondary" data-payslip-employee="${e.id}">Payslip</button>
@@ -10846,7 +10901,7 @@ function attachPayrollHandlers(){
       if(!emp) return;
       document.getElementById('payslip-modal-title').textContent = 'Generate Payslip — ' + emp.name;
       document.getElementById('payslip-employee-id').value = emp.id;
-      document.getElementById('payslip-date').value = new Date().toISOString().slice(0,10);
+      document.getElementById('payslip-date').value = isoLocal(new Date());
       document.getElementById('payslip-bonus').value = 0;
       document.getElementById('payslip-commission').value = 0;
       document.getElementById('payslip-other-deduction').value = 0;
@@ -11128,14 +11183,17 @@ function attachPayrollHandlers(){
 }
 
 /* ========================= REPORTS (P&L / BALANCE SHEET / RATIOS) ========================= */
-function todayIso(){ return new Date().toISOString().slice(0,10); }
+// A calendar date as YYYY-MM-DD in the user's own time zone. toISOString() gives the UTC date, which in
+// South Africa is the day before for any date built at midnight, and for "today" until 2am.
+function isoLocal(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+function todayIso(){ return isoLocal(new Date()); }
 function fmtPct(x){ return (x===null||x===undefined||!isFinite(x)) ? '—' : (x*100).toFixed(1)+'%'; }
 function fmtRatio(x){ return (x===null||x===undefined||!isFinite(x)) ? '—' : x.toFixed(2); }
 
 function periodRange(mode){
   const now = new Date();
   const y = now.getFullYear(), m = now.getMonth();
-  const iso = d => d.toISOString().slice(0,10);
+  const iso = isoLocal;
   if(mode==='month'){ return {start: iso(new Date(y,m,1)), end: iso(new Date(y,m+1,0))}; }
   if(mode==='quarter'){ const q = Math.floor(m/3); return {start: iso(new Date(y,q*3,1)), end: iso(new Date(y,q*3+3,0))}; }
   if(mode==='year'){ return {start: iso(new Date(y,0,1)), end: iso(new Date(y,11,31))}; }
@@ -11178,7 +11236,7 @@ function currentPeriod(){
 function periodModeLabel(m){ return {month:'This Month', quarter:'This Quarter', year:'This Year', all:'All Time'}[m] || m; }
 function monthRangeFromYYYYMM(ym){
   const [y,m] = (ym||'').split('-').map(Number);
-  const iso = d => d.toISOString().slice(0,10);
+  const iso = isoLocal;
   if(!y || !m) return periodRange('month');
   return {start: iso(new Date(y, m-1, 1)), end: iso(new Date(y, m, 0))};
 }
@@ -11199,7 +11257,7 @@ function companyFinancialYearBounds(offsetYears){
   const y = now.getFullYear(), m = now.getMonth() + 1;
   let endYear = (m <= feMonth) ? y : y + 1;
   endYear += offsetYears;
-  const iso = d => d.toISOString().slice(0,10);
+  const iso = isoLocal;
   const endDate = new Date(endYear, feMonth, 0);       // last day of feMonth in endYear
   const startDate = new Date(endYear - 1, feMonth, 1); // first day of the month after feMonth, prior year
   return { endYear, feMonth, start: iso(startDate), end: iso(endDate) };
@@ -11209,7 +11267,7 @@ function companyFinancialYearBounds(offsetYears){
 function provisionalTaxPeriods(fy){
   const halfwayMonth = ((fy.feMonth + 6 - 1) % 12) + 1; // 1-12
   const halfwayYear = halfwayMonth <= fy.feMonth ? fy.endYear : fy.endYear - 1;
-  const iso = d => d.toISOString().slice(0,10);
+  const iso = isoLocal;
   const p1End = iso(new Date(halfwayYear, halfwayMonth, 0));
   return [ {period_number: 1, end: p1End}, {period_number: 2, end: fy.end} ];
 }
@@ -11349,7 +11407,7 @@ function computeRatios(pl, bs){
 function dayBeforeIso(dateStr){
   const d = new Date(dateStr + 'T00:00:00');
   d.setDate(d.getDate() - 1);
-  return d.toISOString().slice(0,10);
+  return isoLocal(d);
 }
 function computeCashFlow(start, end){
   return withLedgerMemo(()=>computeCashFlowImpl(start, end));
@@ -11585,7 +11643,7 @@ function computeBudgetVsActual(start, end){
     // Same basis as the ledger P&L: net of VAT, journal-created entries excluded.
     const actual = round2(state.entries
       .filter(e=>e.type===b.type && inRange(e) && (e.tags||[]).includes(b.tag) && !(e.tags||[]).includes('manual-journal'))
-      .reduce((s,e)=>s+ledgerSplitVat(e.amount, e.vat_applicable).net,0));
+      .reduce((s,e)=>s+entryVatSplit(e).net,0));
     const budgeted = Number(b.monthly_amount) * months;
     const pct = budgeted ? actual/budgeted : null;
     return {id:b.id, tag:b.tag, type:b.type, monthlyAmount:Number(b.monthly_amount), budgeted, actual, pct, months};
@@ -12742,7 +12800,7 @@ function attachReportsHandlers(){
     if(e.target.value){ state.monthlyAccountsMonth = e.target.value; render(); }
   });
   document.getElementById('monthly-accounts-this-month')?.addEventListener('click', ()=>{
-    state.monthlyAccountsMonth = new Date().toISOString().slice(0,7);
+    state.monthlyAccountsMonth = isoLocal(new Date()).slice(0,7);
     render();
   });
   document.querySelectorAll('[data-period-mode]').forEach(btn=>{
@@ -13508,7 +13566,7 @@ function renderTasks(){
       <table><thead><tr>${canManage?'<th>Employee</th>':''}<th>Task</th><th>Status</th><th>Notes</th><th></th></tr></thead><tbody>
         ${visibleTasks.map(t=>{
           const noteCount = state.taskNotes.filter(n=>n.task_id===t.id).length;
-          return `<tr>${canManage?`<td>${state.employees.find(e=>e.id===t.employee_id)?.name||'—'}</td>`:''}
+          return `<tr data-row="task:${t.id}">${canManage?`<td>${state.employees.find(e=>e.id===t.employee_id)?.name||'—'}</td>`:''}
           <td>${t.description}</td>
           <td><span class="status-pill status-${t.status==='done'?'paid':(t.status==='in_progress'?'sent':'draft')}">${t.status.replace('_',' ')}</span></td>
           <td>${noteCount}</td>
@@ -14059,6 +14117,118 @@ function attachScenarioHandlers(){
     });
   });
 }
+
+/* ========================= SEARCH EVERYTHING (CTRL/CMD + K) ========================= */
+// One box that finds any record the signed-in person is allowed to see, plus the app's own pages and reports.
+// Everything is already loaded in the browser, so it searches as you type and sends nothing anywhere.
+const REPORT_PAGES = [['monthly','Monthly Accounts','management accounts'],['pl','Profit & Loss','income statement p&l profit'],['bs','Balance Sheet','net worth equity'],['tb','Trial Balance','tb'],['gl','General Ledger','gl account transactions'],['cf','Cash Flow','cash'],['debtors','Debtors','who owes us receivables aging overdue'],['creditors','Creditors','who we owe payables aging'],['budget','Budget vs Actual','budget'],['financials','Signed Financials','signed'],['ratios','Ratios','current ratio margin'],['companytax','Company Tax','provisional tax irp6 income tax'],['bankrec','Bank Reconciliation','bank'],['vatrec','VAT 201 Reconciliation','vat201'],['yearend','Year-End','close year'],['afs','Annual Financial Statements','afs'],['fx','Foreign Exchange','currency dollar'],['health','Health Check','errors problems']];
+const PAGE_WORDS = {dashboard:'home overview', revenue:'income sales money in', expenses:'costs spending money out', assets:'equipment depreciation fixed assets', stock:'items products services stock inventory price list', liabilities:'loans debt', supplierinvoices:'bills suppliers purchase orders scan', clients:'customers statements', quotes:'estimates quotations', invoices:'billing sales', creditnotes:'refunds', payroll:'employees payslips leave irp5 emp201 commission wages salaries', vat:'vat201 tax', documents:'files uploads', bankfeed:'bank statement import reconcile', team:'users invite members access permissions', settings:'company details logo banking details address reminders yoco colour', activitylog:'audit history', chartofaccounts:'accounts ledger codes', manualjournals:'journal entries'};
+function searchNorm(s){ return String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
+function searchMoney(n){ const v = Math.abs(Number(n) || 0); return v ? `${v.toFixed(2)} ${Math.round(v)}` : ''; }
+function buildSearchIndex(){
+  const out = [];
+  const add = (group, view, type, id, title, sub, extra, date, open)=>{ out.push({group, view, type, id, title: String(title || '—'), sub: sub || '', hay: searchNorm([title, sub, extra].join(' ')), titleN: searchNorm(title), date: date || '', open}); };
+  const see = v => canSeeTab(v);
+  const go = (view, type, id) => ()=>{ goToView(view); revealRow(type, id); };
+  ALL_VIEWS.forEach(([v, label])=>{ if(see(v)) add('Pages', v, 'page', v, label, 'Page', PAGE_WORDS[v], '', ()=>goToView(v)); });
+  if(see('reports')) REPORT_PAGES.forEach(([k, label, words])=>add('Pages', 'reports', 'report', k, label, 'Report', words, '', ()=>{ state.reportsTab = k; goToView('reports'); }));
+  if(see('clients')) state.clients.forEach(c=>add('Clients', 'clients', 'client', c.id, c.name, [c.account_ref, c.contact_person, c.email].filter(Boolean).join(' · '), [c.phone, c.client_group, c.vat_number, c.address].join(' '), '', ()=>{ state.clientGroupFilter = ''; goToView('clients'); revealRow('client', c.id); }));
+  if(see('invoices')) state.invoices.forEach(i=>add('Invoices', 'invoices', 'invoice', i.id, i.invoice_number, [clientName(i.client_id), i.issue_date, fmtCurrency(docTotal(state.invoiceItems[i.id]), i.currency), invoiceStageLabel(i)].join(' · '), [i.customer_ref, i.billing_period, i.notes, searchMoney(docTotal(state.invoiceItems[i.id]))].concat((state.invoiceItems[i.id] || []).map(x=>x.description)).join(' '), i.issue_date, ()=>{ goToView('invoices'); openInvoiceView(i.id); }));
+  if(see('quotes')) (state.quotes || []).forEach(q=>add('Quotes', 'quotes', 'quote', q.id, q.quote_number, [clientName(q.client_id), q.issue_date, fmt(docTotal(state.quoteItems[q.id])), quoteStage(q)].join(' · '), [q.customer_ref, q.notes, searchMoney(docTotal(state.quoteItems[q.id]))].concat((state.quoteItems[q.id] || []).map(x=>x.description)).join(' '), q.issue_date, ()=>{ goToView('quotes'); openQuoteView(q.id); }));
+  if(see('creditnotes')) state.creditNotes.forEach(n=>add('Credit notes', 'creditnotes', 'creditnote', n.id, n.credit_note_number, [clientName(n.client_id), n.issue_date, fmtCurrency(docTotal(state.creditNoteItems[n.id]), n.currency)].join(' · '), [n.reason, searchMoney(docTotal(state.creditNoteItems[n.id]))].join(' '), n.issue_date, ()=>{ goToView('creditnotes'); openCreditNoteView(n.id); }));
+  if(see('supplierinvoices')){
+    state.suppliers.forEach(s=>add('Suppliers', 'supplierinvoices', 'supplier', s.id, s.name, [s.registration_number, s.contact_person, s.email].filter(Boolean).join(' · '), [s.phone, s.vat_number, s.address].join(' '), '', go('supplierinvoices', 'supplier', s.id)));
+    state.supplierInvoices.forEach(b=>add('Supplier bills', 'supplierinvoices', 'bill', b.id, b.bill_number, [supplierName(b.supplier_id), b.issue_date, fmtCurrency(docTotal(state.supplierInvoiceItems[b.id]), b.currency)].join(' · '), [b.notes, searchMoney(docTotal(state.supplierInvoiceItems[b.id]))].concat((state.supplierInvoiceItems[b.id] || []).map(x=>x.description)).join(' '), b.issue_date, ()=>{ goToView('supplierinvoices'); openSupplierInvoiceView(b.id); }));
+    (state.supplierCreditNotes || []).forEach(n=>add('Supplier credit notes', 'supplierinvoices', 'suppliercreditnote', n.id, n.credit_note_number, [supplierName(n.supplier_id), n.issue_date, fmt(docTotal(state.supplierCreditNoteItems[n.id]))].join(' · '), n.reason, n.issue_date, ()=>{ goToView('supplierinvoices'); openSupplierCreditNoteView(n.id); }));
+    (state.purchaseOrders || []).forEach(p=>add('Purchase orders', 'supplierinvoices', 'po', p.id, p.po_number, [supplierName(p.supplier_id), p.order_date, p.status].join(' · '), p.notes, p.order_date, ()=>{ goToView('supplierinvoices'); openPoView(p.id); }));
+  }
+  if(see('stock')) (state.stockItems || []).forEach(s=>add('Items', 'stock', 'item', s.id, s.name, [s.sku, itemTypeLabel(s.item_type), Number(s.sale_price) ? fmt(s.sale_price) : ''].filter(Boolean).join(' · '), s.description, '', ()=>{ state.itemTypeFilter = ''; goToView('stock'); revealRow('item', s.id); }));
+  if(see('payroll')) state.employees.forEach(e=>add('Employees', 'payroll', 'employee', e.id, e.name, [e.role_title, isCommissionWorker(e) ? 'Commission worker' : '', e.active ? '' : 'Inactive'].filter(Boolean).join(' · '), [e.first_names, e.surname].join(' '), '', go('payroll', 'employee', e.id)));
+  state.entries.forEach(e=>{
+    const v = e.type === 'revenue' ? 'revenue' : 'expenses'; if(!see(v)) return;
+    add(e.type === 'revenue' ? 'Revenue entries' : 'Expense entries', v, 'entry', e.id, e.description, [e.entry_date, fmt(e.amount)].join(' · '), [(e.tags || []).join(' '), searchMoney(e.amount)].join(' '), e.entry_date, go(v, 'entry', e.id));
+  });
+  if(see('assets')) state.assets.forEach(a=>add('Assets', 'assets', 'asset', a.id, a.description, [a.category, fmt(a.value)].filter(Boolean).join(' · '), searchMoney(a.value), a.purchase_date, go('assets', 'asset', a.id)));
+  if(see('liabilities')) state.liabilities.forEach(l=>add('Liabilities', 'liabilities', 'liability', l.id, l.description, [l.type, fmt(l.amount)].filter(Boolean).join(' · '), searchMoney(l.amount), l.start_date, go('liabilities', 'liability', l.id)));
+  if(see('manualjournals')) state.manualJournals.forEach(j=>add('Journals', 'manualjournals', 'journal', j.id, j.description, j.journal_date, (state.manualJournalLines[j.id] || []).map(l=>l.memo).join(' '), j.journal_date, go('manualjournals', 'journal', j.id)));
+  if(see('tasks')){ const mine = myEmployeeId(); state.employeeTasks.filter(t=>canManageTasks() || t.employee_id === mine).forEach(t=>add('Tasks', 'tasks', 'task', t.id, t.description, String(t.status || '').replace('_', ' '), '', t.created_at, go('tasks', 'task', t.id))); }
+  if(see('documents')) libraryDocs().forEach(d=>add('Documents', 'documents', 'document', d.id, d.title, [docCategoryLabel(d.category), d.linked, d.doc_date].filter(Boolean).join(' · '), [d.file_name, d.notes].join(' '), d.doc_date, ()=>{ state.docFilter = {cat:'all', q:d.title, source:'all'}; goToView('documents'); }));
+  if(see('bankfeed') && (isAdmin() || hasModule('revenue') || hasModule('expenses'))) state.bankTransactions.forEach(t=>add('Bank lines', 'bankfeed', 'bankline', t.id, t.description, [t.tx_date, fmt(t.amount), t.status].join(' · '), searchMoney(t.amount), t.tx_date, go('bankfeed', 'bankline', t.id)));
+  if(see('reports')) chartAccountList().filter(a=>a.key && a.active !== false).forEach(a=>add('Ledger accounts', 'reports', 'account', a.key, `${a.code} ${a.name}`, 'Open in the General Ledger', '', '', ()=>{ state.reportsTab = 'gl'; state.glAccount = a.key; goToView('reports'); }));
+  return out;
+}
+function invoiceStageLabel(i){ const s = INVOICE_STAGES.find(x=>x.key === invoiceStage(i)); return s ? s.label : ''; }
+// Every word typed must appear somewhere; matches in the title, then at the start of it, rank first, newer records next.
+function searchRecords(query, limit, index){
+  const q = searchNorm(query).trim(); if(!q) return [];
+  const words = q.split(/\s+/);
+  const hits = [];
+  (index || buildSearchIndex()).forEach(r=>{
+    if(!words.every(w=>r.hay.includes(w))) return;
+    let score = 0;
+    if(r.titleN === q) score += 100;
+    else if(r.titleN.startsWith(q)) score += 60;
+    else if(r.titleN.includes(q)) score += 40;
+    words.forEach(w=>{ if(r.titleN.split(/[^a-z0-9]+/).some(t=>t.startsWith(w))) score += 10; });
+    if(r.type === 'client' || r.type === 'supplier' || r.type === 'page') score += 5;
+    hits.push({r, score});
+  });
+  hits.sort((a, b)=>b.score - a.score || (b.r.date > a.r.date ? 1 : b.r.date < a.r.date ? -1 : 0));
+  return hits.slice(0, limit || 30).map(h=>h.r);
+}
+// Scrolls to a list row and marks it briefly, so the eye lands on the record that was searched for.
+function revealRow(type, id){
+  const el = [...document.querySelectorAll('[data-row]')].find(x=>x.dataset.row === `${type}:${id}`); if(!el) return;
+  if(el.tagName === 'DETAILS') el.open = true;
+  el.scrollIntoView({block:'center'});
+  el.classList.add('row-found'); setTimeout(()=>el.classList.remove('row-found'), 3500);
+}
+let _searchIndex = null, _searchHits = [], _searchSel = 0, _searchReturnFocus = null;
+function openSearch(){
+  if(!state.company || !document.getElementById('app-shell').classList.contains('active')) return;
+  _searchReturnFocus = document.activeElement;
+  _searchIndex = buildSearchIndex();
+  document.getElementById('search-backdrop').classList.remove('hidden');
+  const inp = document.getElementById('search-input'); inp.value = ''; renderSearchResults(); inp.focus();
+}
+function closeSearch(restore){
+  document.getElementById('search-backdrop').classList.add('hidden'); _searchIndex = null;
+  if(restore && _searchReturnFocus && _searchReturnFocus.focus) _searchReturnFocus.focus();
+}
+function renderSearchResults(){
+  const q = document.getElementById('search-input').value, host = document.getElementById('search-results');
+  _searchSel = 0;
+  const found = q.trim() ? searchRecords(q, 40, _searchIndex) : _searchIndex.filter(r=>r.type === 'page').slice(0, 8);
+  // Keep each kind of record together, in the order of its best match.
+  const groups = []; found.forEach(r=>{ let g = groups.find(x=>x.name === r.group); if(!g) groups.push(g = {name: r.group, rows: []}); if(g.rows.length < 8) g.rows.push(r); });
+  _searchHits = groups.flatMap(g=>g.rows);
+  let n = 0;
+  host.innerHTML = groups.length ? groups.map(g=>`<div class="search-group" role="group" aria-label="${escHtml(g.name)}"><div class="search-group-name">${q.trim() ? escHtml(g.name) : 'Go to'}</div>${g.rows.map(r=>{ const i = n++; return `<div class="search-hit" role="option" id="search-hit-${i}" data-search-hit="${i}" aria-selected="${i === 0}"><span class="search-hit-title">${escHtml(r.title)}</span><span class="search-hit-sub">${escHtml(r.sub)}</span></div>`; }).join('')}</div>`).join('')
+    : `<div class="empty">Nothing found for "${escHtml(q.trim())}". Try a name, a number like INV-2026, or an amount.</div>`;
+  document.getElementById('search-status').textContent = q.trim() ? `${_searchHits.length} result${_searchHits.length === 1 ? '' : 's'}` : '';
+  markSearchSelection();
+}
+function markSearchSelection(){
+  document.querySelectorAll('.search-hit').forEach((el, i)=>{ el.setAttribute('aria-selected', String(i === _searchSel)); if(i === _searchSel) el.scrollIntoView({block:'nearest'}); });
+  const inp = document.getElementById('search-input');
+  if(_searchHits.length) inp.setAttribute('aria-activedescendant', 'search-hit-' + _searchSel); else inp.removeAttribute('aria-activedescendant');
+}
+function openSearchHit(i){ const r = _searchHits[i]; if(!r) return; closeSearch(false); document.querySelectorAll('#main .modal-backdrop').forEach(b=>b.classList.add('hidden')); r.open(); }
+(function wireSearch(){
+  const kbd = document.getElementById('search-kbd'); if(kbd && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '')) kbd.textContent = '⌘K';
+  document.getElementById('open-search')?.addEventListener('click', openSearch);
+  document.addEventListener('keydown', e=>{ if((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && String(e.key).toLowerCase() === 'k'){ e.preventDefault(); openSearch(); } });
+  const inp = document.getElementById('search-input'); if(!inp) return;
+  inp.addEventListener('input', renderSearchResults);
+  inp.addEventListener('keydown', e=>{
+    if(e.key === 'ArrowDown' || e.key === 'ArrowUp'){ e.preventDefault(); if(_searchHits.length){ _searchSel = (_searchSel + (e.key === 'ArrowDown' ? 1 : -1) + _searchHits.length) % _searchHits.length; markSearchSelection(); } }
+    else if(e.key === 'Enter'){ e.preventDefault(); openSearchHit(_searchSel); }
+    else if(e.key === 'Escape'){ e.preventDefault(); closeSearch(true); }
+    else if(e.key === 'Tab'){ e.preventDefault(); }   // the dialog has one field; arrows move through the results
+  });
+  document.getElementById('search-results').addEventListener('click', e=>{ const h = e.target.closest('[data-search-hit]'); if(h) openSearchHit(Number(h.dataset.searchHit)); });
+  document.getElementById('search-backdrop').addEventListener('mousedown', e=>{ if(e.target.id === 'search-backdrop') closeSearch(true); });
+})();
 </script>
 </body>
 </html>
