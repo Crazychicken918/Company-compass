@@ -1520,20 +1520,49 @@ async function renderCompanySwitcher(memberships){
   });
 }
 
+// Supabase sends at most 1,000 rows per request and says nothing when there are more, so long lists are fetched in
+// pages until they run out. Anything that fails is noted in state.loadErrors instead of looking like an empty list.
+const PAGE_ROWS = 1000;
+function noteLoadError(error){ (state.loadErrors = state.loadErrors || []).push((error && error.message) || 'unknown'); }
+async function allRows(make){
+  const first = await make(); if(first.error){ noteLoadError(first.error); return first; }
+  if((first.data || []).length < PAGE_ROWS) return first;
+  const out = []; for(let from = 0; ; from += PAGE_ROWS){
+    const r = await make().order('id', {ascending: true}).range(from, from + PAGE_ROWS - 1); if(r.error){ noteLoadError(r.error); return {data: null, error: r.error}; }
+    for(const x of r.data || []) out.push(x); if((r.data || []).length < PAGE_ROWS) return {data: out, error: null};
+  }
+}
+// Lines belonging to many documents: asked for 100 documents at a time (a longer list does not fit in one request).
+async function rowsByIds(table, col, ids, tweak){
+  const ask = g=>{ const q = sb.from(table).select('*').in(col, g); return tweak ? tweak(q) : q; };
+  // A full page means there may be more: ask for half the documents, which also keeps their lines in order.
+  const fetchGroup = async g=>{
+    const r = await ask(g); if(r.error){ noteLoadError(r.error); return r; }
+    if((r.data || []).length < PAGE_ROWS) return r;
+    if(g.length === 1) return allRows(()=>ask(g));
+    const mid = Math.ceil(g.length / 2), x = await fetchGroup(g.slice(0, mid)); if(x.error) return x; const y = await fetchGroup(g.slice(mid)); return y.error ? y : {data: [...x.data, ...y.data], error: null};
+  };
+  const groups = []; for(let i = 0; i < ids.length; i += 100) groups.push(ids.slice(i, i + 100));
+  const out = []; for(let i = 0; i < groups.length; i += 6){
+    const part = await Promise.all(groups.slice(i, i + 6).map(fetchGroup)), bad = part.find(r=>r.error); if(bad) return {data: null, error: bad.error};
+    part.forEach(r=>{ for(const x of r.data || []) out.push(x); });
+  }
+  return {data: out, error: null};
+}
 async function refreshAll(){
-  const cid = state.company.id;
+  const cid = state.company.id; state.loadErrors = [];
   const [members, accounts, entries, assets, liabilities, clients, invoices, creditNotes, employees, payments, tasks] = await Promise.all([
-    sb.from('cc_company_members').select('*').eq('company_id', cid),
-    sb.from('cc_accounts').select('*').eq('company_id', cid),
-    sb.from('cc_entries').select('*').eq('company_id', cid).order('entry_date', {ascending:false}),
-    sb.from('cc_assets').select('*').eq('company_id', cid),
-    sb.from('cc_liabilities').select('*').eq('company_id', cid),
-    sb.from('cc_clients').select('*').eq('company_id', cid),
-    sb.from('cc_invoices').select('*').eq('company_id', cid).order('issue_date', {ascending:false}),
-    sb.from('cc_credit_notes').select('*').eq('company_id', cid).order('issue_date', {ascending:false}),
-    sb.from('cc_employees').select('*').eq('company_id', cid),
-    sb.from('cc_payroll_payments').select('*').eq('company_id', cid).order('pay_date', {ascending:false}),
-    sb.from('cc_employee_tasks').select('*').eq('company_id', cid).order('created_at', {ascending:false})
+    allRows(()=>sb.from('cc_company_members').select('*').eq('company_id', cid)),
+    allRows(()=>sb.from('cc_accounts').select('*').eq('company_id', cid)),
+    allRows(()=>sb.from('cc_entries').select('*').eq('company_id', cid).order('entry_date', {ascending:false})),
+    allRows(()=>sb.from('cc_assets').select('*').eq('company_id', cid)),
+    allRows(()=>sb.from('cc_liabilities').select('*').eq('company_id', cid)),
+    allRows(()=>sb.from('cc_clients').select('*').eq('company_id', cid)),
+    allRows(()=>sb.from('cc_invoices').select('*').eq('company_id', cid).order('issue_date', {ascending:false})),
+    allRows(()=>sb.from('cc_credit_notes').select('*').eq('company_id', cid).order('issue_date', {ascending:false})),
+    allRows(()=>sb.from('cc_employees').select('*').eq('company_id', cid)),
+    allRows(()=>sb.from('cc_payroll_payments').select('*').eq('company_id', cid).order('pay_date', {ascending:false})),
+    allRows(()=>sb.from('cc_employee_tasks').select('*').eq('company_id', cid).order('created_at', {ascending:false}))
   ]);
   state.members = members.data || [];
   state.accounts = accounts.data || [];
@@ -1555,24 +1584,22 @@ async function refreshAll(){
   }
   state.employeeTasks = tasks.data || [];
 
-  const scenariosRes = await sb.from('cc_scenarios').select('*').eq('company_id', cid).order('created_at', {ascending:false});
+  const scenariosRes = await allRows(()=>sb.from('cc_scenarios').select('*').eq('company_id', cid).order('created_at', {ascending:false}));
   state.scenarios = scenariosRes.data || [];
   const scenarioIds = state.scenarios.map(s=>s.id);
-  const cashflowsRes = scenarioIds.length
-    ? await sb.from('cc_scenario_cashflows').select('*').in('scenario_id', scenarioIds).order('period_number', {ascending:true})
-    : {data: []};
+  const cashflowsRes = await rowsByIds('cc_scenario_cashflows', 'scenario_id', scenarioIds, q=>q.order('period_number', {ascending:true}));
   state.scenarioCashflows = {};
   (cashflowsRes.data||[]).forEach(row=>{ (state.scenarioCashflows[row.scenario_id] = state.scenarioCashflows[row.scenario_id]||[]).push(row); });
 
   const [suppliersRes, supplierInvoicesRes, supplierCreditNotesRes, invoicePaymentsRes, leaveBalancesRes, leaveEntriesRes, taskNotesRes, attachmentsRes] = await Promise.all([
-    sb.from('cc_suppliers').select('*').eq('company_id', cid),
-    sb.from('cc_supplier_invoices').select('*').eq('company_id', cid).order('issue_date', {ascending:false}),
-    sb.from('cc_supplier_credit_notes').select('*').eq('company_id', cid).order('issue_date', {ascending:false}),
-    sb.from('cc_invoice_payments').select('*').eq('company_id', cid).order('payment_date', {ascending:false}),
-    sb.from('cc_leave_balances').select('*').eq('company_id', cid),
-    sb.from('cc_leave_entries').select('*').eq('company_id', cid).order('start_date', {ascending:false}),
-    sb.from('cc_task_notes').select('*').eq('company_id', cid).order('created_at', {ascending:true}),
-    sb.from('cc_attachments').select('*').eq('company_id', cid).order('created_at', {ascending:false})
+    allRows(()=>sb.from('cc_suppliers').select('*').eq('company_id', cid)),
+    allRows(()=>sb.from('cc_supplier_invoices').select('*').eq('company_id', cid).order('issue_date', {ascending:false})),
+    allRows(()=>sb.from('cc_supplier_credit_notes').select('*').eq('company_id', cid).order('issue_date', {ascending:false})),
+    allRows(()=>sb.from('cc_invoice_payments').select('*').eq('company_id', cid).order('payment_date', {ascending:false})),
+    allRows(()=>sb.from('cc_leave_balances').select('*').eq('company_id', cid)),
+    allRows(()=>sb.from('cc_leave_entries').select('*').eq('company_id', cid).order('start_date', {ascending:false})),
+    allRows(()=>sb.from('cc_task_notes').select('*').eq('company_id', cid).order('created_at', {ascending:true})),
+    allRows(()=>sb.from('cc_attachments').select('*').eq('company_id', cid).order('created_at', {ascending:false}))
   ]);
   state.suppliers = suppliersRes.data || [];
   state.supplierInvoices = supplierInvoicesRes.data || [];
@@ -1585,17 +1612,17 @@ async function refreshAll(){
   state.attachments = attachmentsRes.data || [];
   const [auditLogRes, bankTxRes, stockRes, quotesRes, provTaxRes, emp201Res, coidaRes, liabilityPaymentsRes, vatPaymentsRes, writeoffsRes, taxAdjRes, fxRatesRes] = await Promise.all([
     sb.from('cc_audit_log').select('*').eq('company_id', cid).order('created_at', {ascending:false}).limit(300),
-    sb.from('cc_bank_transactions').select('*').eq('company_id', cid).order('tx_date', {ascending:false}),
-    sb.from('cc_stock_items').select('*').eq('company_id', cid).order('name', {ascending:true}),
-    sb.from('cc_quotes').select('*').eq('company_id', cid).order('issue_date', {ascending:false}),
-    sb.from('cc_provisional_tax').select('*').eq('company_id', cid),
-    sb.from('cc_emp201_submissions').select('*').eq('company_id', cid),
-    sb.from('cc_coida_returns').select('*').eq('company_id', cid),
-    sb.from('cc_liability_payments').select('*').eq('company_id', cid).order('payment_date', {ascending:false}),
-    sb.from('cc_vat_payments').select('*').eq('company_id', cid).order('payment_date', {ascending:false}),
-    sb.from('cc_invoice_writeoffs').select('*').eq('company_id', cid).order('write_off_date', {ascending:false}),
-    sb.from('cc_tax_adjustments').select('*').eq('company_id', cid).order('created_at', {ascending:true}),
-    sb.from('cc_fx_rates').select('*').eq('company_id', cid).order('rate_date', {ascending:false})
+    allRows(()=>sb.from('cc_bank_transactions').select('*').eq('company_id', cid).order('tx_date', {ascending:false})),
+    allRows(()=>sb.from('cc_stock_items').select('*').eq('company_id', cid).order('name', {ascending:true})),
+    allRows(()=>sb.from('cc_quotes').select('*').eq('company_id', cid).order('issue_date', {ascending:false})),
+    allRows(()=>sb.from('cc_provisional_tax').select('*').eq('company_id', cid)),
+    allRows(()=>sb.from('cc_emp201_submissions').select('*').eq('company_id', cid)),
+    allRows(()=>sb.from('cc_coida_returns').select('*').eq('company_id', cid)),
+    allRows(()=>sb.from('cc_liability_payments').select('*').eq('company_id', cid).order('payment_date', {ascending:false})),
+    allRows(()=>sb.from('cc_vat_payments').select('*').eq('company_id', cid).order('payment_date', {ascending:false})),
+    allRows(()=>sb.from('cc_invoice_writeoffs').select('*').eq('company_id', cid).order('write_off_date', {ascending:false})),
+    allRows(()=>sb.from('cc_tax_adjustments').select('*').eq('company_id', cid).order('created_at', {ascending:true})),
+    allRows(()=>sb.from('cc_fx_rates').select('*').eq('company_id', cid).order('rate_date', {ascending:false}))
   ]);
   state.taxAdjustments = taxAdjRes.data || [];
   state.fxRates = fxRatesRes.data || [];
@@ -1610,30 +1637,30 @@ async function refreshAll(){
   state.coidaReturns = coidaRes.data || [];
   state.liabilityPayments = splitApproval(liabilityPaymentsRes.data).ok;
   state.liabilityPaymentsAll = liabilityPaymentsRes.data || [];
-  const manualJournalsRes = await sb.from('cc_manual_journals').select('*').eq('company_id', cid).order('journal_date', {ascending:false});
+  const manualJournalsRes = await allRows(()=>sb.from('cc_manual_journals').select('*').eq('company_id', cid).order('journal_date', {ascending:false}));
   state.manualJournals = manualJournalsRes.data || [];
-  const chartRes = await sb.from('cc_chart_accounts').select('*').eq('company_id', cid);
+  const chartRes = await allRows(()=>sb.from('cc_chart_accounts').select('*').eq('company_id', cid));
   state.chartAccounts = chartRes.data || [];
   await refreshCredits();
-  const bankRulesRes = await sb.from('cc_bank_rules').select('*').eq('company_id', cid).order('sort_order', {ascending:true});
+  const bankRulesRes = await allRows(()=>sb.from('cc_bank_rules').select('*').eq('company_id', cid).order('sort_order', {ascending:true}));
   state.bankRules = bankRulesRes.data || [];
   const reminderLogRes = await sb.from('cc_reminder_log').select('*').eq('company_id', cid).order('created_at', {ascending:false}).limit(500);
   state.reminderLog = reminderLogRes.data || [];
-  const poRes = await sb.from('cc_purchase_orders').select('*').eq('company_id', cid).order('order_date', {ascending:false});
+  const poRes = await allRows(()=>sb.from('cc_purchase_orders').select('*').eq('company_id', cid).order('order_date', {ascending:false}));
   state.purchaseOrders = poRes.data || [];
   const poIds = state.purchaseOrders.map(p=>p.id);
-  const poItemsRes = poIds.length ? await sb.from('cc_purchase_order_items').select('*').in('purchase_order_id', poIds) : {data: []};
+  const poItemsRes = await rowsByIds('cc_purchase_order_items', 'purchase_order_id', poIds);
   state.purchaseOrderItems = {};
   (poItemsRes.data||[]).forEach(it=>{ (state.purchaseOrderItems[it.purchase_order_id] = state.purchaseOrderItems[it.purchase_order_id] || []).push(it); });
-  const docsRes = await sb.from('cc_documents').select('*').eq('company_id', cid).order('created_at', {ascending:false});
+  const docsRes = await allRows(()=>sb.from('cc_documents').select('*').eq('company_id', cid).order('created_at', {ascending:false}));
   state.documents = docsRes.data || [];
   // Budget lines (Reports -> Budget vs Actual). These were saved but never loaded, so that tab could not open.
-  const budgetsRes = await sb.from('cc_budgets').select('*').eq('company_id', cid);
+  const budgetsRes = await allRows(()=>sb.from('cc_budgets').select('*').eq('company_id', cid));
   state.budgets = budgetsRes.data || [];
-  const payLinksRes = await sb.from('cc_payment_links').select('*').eq('company_id', cid).order('created_at', {ascending:false});
+  const payLinksRes = await allRows(()=>sb.from('cc_payment_links').select('*').eq('company_id', cid).order('created_at', {ascending:false}));
   state.paymentLinks = payLinksRes.data || [];
   await loadPaymentStatus();
-  const stmtLogRes = await sb.from('cc_statement_log').select('*').eq('company_id', cid).order('sent_at', {ascending:false});
+  const stmtLogRes = await allRows(()=>sb.from('cc_statement_log').select('*').eq('company_id', cid).order('sent_at', {ascending:false}));
   state.statementLog = stmtLogRes.data || [];
 
   const invoiceIds = state.invoices.map(i=>i.id);
@@ -1642,12 +1669,12 @@ async function refreshAll(){
   const supplierCreditNoteIds = state.supplierCreditNotes.map(cn=>cn.id);
   const manualJournalIds = state.manualJournals.map(j=>j.id);
   const [invItemsRes, cnItemsRes, supInvItemsRes, supCnItemsRes, supInvPaymentsRes, journalLinesRes] = await Promise.all([
-    invoiceIds.length ? sb.from('cc_invoice_items').select('*').in('invoice_id', invoiceIds) : Promise.resolve({data:[]}),
-    creditNoteIds.length ? sb.from('cc_credit_note_items').select('*').in('credit_note_id', creditNoteIds) : Promise.resolve({data:[]}),
-    supplierInvoiceIds.length ? sb.from('cc_supplier_invoice_items').select('*').in('supplier_invoice_id', supplierInvoiceIds) : Promise.resolve({data:[]}),
-    supplierCreditNoteIds.length ? sb.from('cc_supplier_credit_note_items').select('*').in('supplier_credit_note_id', supplierCreditNoteIds) : Promise.resolve({data:[]}),
-    supplierInvoiceIds.length ? sb.from('cc_supplier_invoice_payments').select('*').in('supplier_invoice_id', supplierInvoiceIds).order('payment_date', {ascending:false}) : Promise.resolve({data:[]}),
-    manualJournalIds.length ? sb.from('cc_manual_journal_lines').select('*').in('journal_id', manualJournalIds) : Promise.resolve({data:[]})
+    rowsByIds('cc_invoice_items', 'invoice_id', invoiceIds),
+    rowsByIds('cc_credit_note_items', 'credit_note_id', creditNoteIds),
+    rowsByIds('cc_supplier_invoice_items', 'supplier_invoice_id', supplierInvoiceIds),
+    rowsByIds('cc_supplier_credit_note_items', 'supplier_credit_note_id', supplierCreditNoteIds),
+    rowsByIds('cc_supplier_invoice_payments', 'supplier_invoice_id', supplierInvoiceIds, q=>q.order('payment_date', {ascending:false})),
+    rowsByIds('cc_manual_journal_lines', 'journal_id', manualJournalIds)
   ]);
   state.manualJournalLines = {};
   (journalLinesRes.data||[]).forEach(l=>{ (state.manualJournalLines[l.journal_id] = state.manualJournalLines[l.journal_id]||[]).push(l); });
@@ -1662,11 +1689,12 @@ async function refreshAll(){
   state.creditNoteItems = {};
   (cnItemsRes.data||[]).forEach(it=>{ (state.creditNoteItems[it.credit_note_id] = state.creditNoteItems[it.credit_note_id]||[]).push(it); });
   const quoteIds = state.quotes.map(q=>q.id);
-  const quoteItemsRes = quoteIds.length ? await sb.from('cc_quote_items').select('*').in('quote_id', quoteIds) : {data:[]};
+  const quoteItemsRes = await rowsByIds('cc_quote_items', 'quote_id', quoteIds);
   state.quoteItems = {};
   (quoteItemsRes.data||[]).forEach(it=>{ (state.quoteItems[it.quote_id] = state.quoteItems[it.quote_id]||[]).push(it); });
-  try{ const cr = await sb.from('cc_commission_rules').select('*').eq('company_id', cid); state.commissionRules = cr.data || []; }catch(e){ state.commissionRules = []; }
+  try{ const cr = await allRows(()=>sb.from('cc_commission_rules').select('*').eq('company_id', cid)); state.commissionRules = cr.data || []; }catch(e){ state.commissionRules = []; }
   rebuildPendingItems();
+  if(state.loadErrors.length) toast('Some records could not be loaded, so totals may be wrong. Check your connection and refresh the page.');
 }
 
 /* ========================= MAKER-CHECKER (second-person approval) ========================= */
@@ -4468,8 +4496,8 @@ async function deletePartyCredit(creditId){
 }
 async function refreshCredits(){
   const [c, a] = await Promise.all([
-    sb.from('cc_party_credits').select('*').eq('company_id', state.company.id).order('credit_date', {ascending:true}),
-    sb.from('cc_credit_allocations').select('*').eq('company_id', state.company.id).order('alloc_date', {ascending:true})
+    allRows(()=>sb.from('cc_party_credits').select('*').eq('company_id', state.company.id).order('credit_date', {ascending:true})),
+    allRows(()=>sb.from('cc_credit_allocations').select('*').eq('company_id', state.company.id).order('alloc_date', {ascending:true}))
   ]);
   state.partyCredits = c.data || [];
   state.creditAllocations = a.data || [];
@@ -4943,6 +4971,8 @@ function attachDocumentsHandlers(){
 
 /* ========================= ACTIVITY LOG ========================= */
 async function logActivity(action, entityType, entityId, summary){
+  // The database keeps three kinds of action; approving, rejecting and emailing were refused and never appeared.
+  if(!['create', 'update', 'delete'].includes(action)) action = 'update';
   try {
     await sb.from('cc_audit_log').insert({
       company_id: state.company.id,
@@ -4951,7 +4981,7 @@ async function logActivity(action, entityType, entityId, summary){
     });
   } catch(e){ /* best-effort — never block the underlying action if logging fails */ }
 }
-const AUDIT_ENTITY_LABELS = { chart_account:'Chart of Accounts',
+const AUDIT_ENTITY_LABELS = { backup:'Backup', journal:'Manual Journal', invoice_payment:'Customer Payment', supplier_payment:'Supplier Payment', liability_payment:'Loan Payment', chart_account:'Chart of Accounts',
   company:'Company Settings',
   revenue:'Revenue', expense:'Expense', asset:'Asset', liability:'Liability',
   invoice:'Invoice', supplier_invoice:'Supplier Invoice', credit_note:'Credit Note', supplier_credit_note:'Supplier Credit Note',
@@ -13890,16 +13920,17 @@ function renderSettingsCompanyDetails(){
         <div class="modal-actions" style="justify-content:flex-start;"><button type="submit" class="btn small">Save Company Details</button></div>
       </form>
     </div>
+    ${isAdmin() ? renderBackupPanel() : ''}
     <div class="panel">
-      <h3 style="margin-top:0;">Data Export</h3>
-      <p style="color:var(--muted);font-size:.85rem;">Download your records as CSV — for backup, or to hand to your accountant.</p>
+      <h3 style="margin-top:0;">Single lists</h3>
+      <p style="color:var(--muted);font-size:.85rem;">One list at a time as CSV, for a spreadsheet or your accountant.</p>
       <div style="display:flex;flex-wrap:wrap;gap:8px;">
         ${Object.entries(CSV_EXPORTS).map(([key,def])=>`<button type="button" class="btn small secondary" data-export-csv="${key}">${escHtml(def.label)}</button>`).join('')}
       </div>
     </div>
     <div class="panel">
       <h3 style="margin-top:0;">Accounting Period Lock</h3>
-      <p style="color:var(--muted);font-size:.85rem;">Lock the books through a date so nothing can be added, edited, or deleted on or before it — Revenue, Expenses, Invoices, Credit Notes, Supplier Invoices, and Supplier Credit Notes. Move the date forward as you close each period; approvals, payments, and status changes on existing records still work as normal.</p>
+      <p style="color:var(--muted);font-size:.85rem;">Lock the books through a date so nothing can be added, edited, or deleted on or before it — Revenue, Expenses, Invoices, Credit Notes, Supplier Invoices, Supplier Credit Notes, payments and payslips. Move the date forward as you close each period; emailing and status changes on existing records still work as normal, and so do payments dated after the lock.</p>
       ${state.company.locked_through_date
         ? `<p style="font-weight:600;">🔒 Locked through ${escHtml(state.company.locked_through_date)}</p>`
         : `<p style="color:var(--muted);">No lock set — all periods are open.</p>`}
@@ -13915,6 +13946,7 @@ function renderSettingsCompanyDetails(){
   `;
 }
 function attachSettingsHandlers(){
+  attachBackupHandlers();
   attachReminderSettingsHandlers();
   attachPaymentSettingsHandlers();
   attachBankAccountsHandlers();
@@ -14696,6 +14728,172 @@ function openSearchHit(i){ const r = _searchHits[i]; if(!r) return; closeSearch(
   document.getElementById('search-results').addEventListener('click', e=>{ const h = e.target.closest('[data-search-hit]'); if(h) openSearchHit(Number(h.dataset.searchHit)); });
   document.getElementById('search-backdrop').addEventListener('mousedown', e=>{ if(e.target.id === 'search-backdrop') closeSearch(true); });
 })();
+
+/* ========================= DOWNLOAD EVERYTHING (full backup) ========================= */
+// One Excel workbook with every record the company has, in plain headings, plus the ledger and trial balance worked
+// out from them; or a ZIP with that workbook and every uploaded document. Each table is read fresh from the
+// database, and if any part can't be read the download stops, so a backup is never quietly incomplete.
+const BACKUP_TABLES = [
+  ['cc_clients','Clients'], ['cc_suppliers','Suppliers'], ['cc_stock_items','Items'],
+  ['cc_invoices','Invoices'], ['cc_invoice_items','Invoice lines','invoice_id','cc_invoices'], ['cc_invoice_payments','Invoice payments'], ['cc_invoice_writeoffs','Bad debts'],
+  ['cc_credit_notes','Credit notes'], ['cc_credit_note_items','Credit note lines','credit_note_id','cc_credit_notes'],
+  ['cc_quotes','Quotes'], ['cc_quote_items','Quote lines','quote_id','cc_quotes'],
+  ['cc_supplier_invoices','Supplier bills'], ['cc_supplier_invoice_items','Supplier bill lines','supplier_invoice_id','cc_supplier_invoices'], ['cc_supplier_invoice_payments','Supplier payments'],
+  ['cc_supplier_credit_notes','Supplier credit notes'], ['cc_supplier_credit_note_items','Supplier credit lines','supplier_credit_note_id','cc_supplier_credit_notes'],
+  ['cc_purchase_orders','Purchase orders'], ['cc_purchase_order_items','Purchase order lines','purchase_order_id','cc_purchase_orders'],
+  ['cc_party_credits','Prepayments'], ['cc_credit_allocations','Prepayments used'],
+  ['cc_entries','Revenue and expenses'], ['cc_accounts','Bank accounts'], ['cc_bank_transactions','Bank lines'], ['cc_bank_rules','Bank rules'],
+  ['cc_assets','Assets'], ['cc_liabilities','Liabilities'], ['cc_liability_payments','Loan payments'],
+  ['cc_chart_accounts','Own ledger accounts'], ['cc_manual_journals','Journals'], ['cc_manual_journal_lines','Journal lines'],
+  ['cc_employees','Employees'], ['cc_payroll_payments','Payslips'], ['cc_commission_rules','Commission rules'], ['cc_leave_balances','Leave balances'], ['cc_leave_entries','Leave taken'],
+  ['cc_emp201_submissions','EMP201'], ['cc_coida_returns','COIDA'], ['cc_vat_payments','VAT payments'], ['cc_provisional_tax','Provisional tax'], ['cc_tax_adjustments','Tax adjustments'],
+  ['cc_budgets','Budgets'], ['cc_fx_rates','Exchange rates'], ['cc_scenarios','Scenarios'], ['cc_scenario_cashflows','Scenario cash flows','scenario_id','cc_scenarios'],
+  ['cc_employee_tasks','Tasks'], ['cc_task_notes','Task notes'], ['cc_documents','Documents'], ['cc_attachments','Attachments'], ['cc_financial_statements','Signed financials'],
+  ['cc_payment_links','Payment links'], ['cc_reminder_log','Reminders sent'], ['cc_statement_log','Statements sent'], ['cc_company_members','Team'], ['cc_audit_log','Activity log'],
+];
+// Where an id column points, and what to show for it.
+const BACKUP_LINKS = {client_id:['cc_clients','name'], supplier_id:['cc_suppliers','name'], invoice_id:['cc_invoices','invoice_number'], source_invoice_id:['cc_invoices','invoice_number'], converted_invoice_id:['cc_invoices','invoice_number'],
+  credit_note_id:['cc_credit_notes','credit_note_number'], quote_id:['cc_quotes','quote_number'], supplier_invoice_id:['cc_supplier_invoices','bill_number'], source_supplier_invoice_id:['cc_supplier_invoices','bill_number'], bill_id:['cc_supplier_invoices','bill_number'],
+  supplier_credit_note_id:['cc_supplier_credit_notes','credit_note_number'], purchase_order_id:['cc_purchase_orders','po_number'], employee_id:['cc_employees','name'], stock_item_id:['cc_stock_items','name'], account_id:['cc_accounts','name','cc_chart_accounts'],
+  bank_account_id:['cc_accounts','name'], journal_id:['cc_manual_journals','description'], liability_id:['cc_liabilities','description'], target_asset_id:['cc_assets','description'], target_liability_id:['cc_liabilities','description'],
+  scenario_id:['cc_scenarios','name'], task_id:['cc_employee_tasks','description'], party_id:['cc_clients','name','cc_suppliers'], created_by:['cc_company_members','email'], approved_by:['cc_company_members','email'], uploaded_by:['cc_company_members','email'], user_id:['cc_company_members','email']};
+const BACKUP_FIRST = ['name','invoice_number','bill_number','credit_note_number','quote_number','po_number','entry_date','issue_date','tx_date','payment_date','pay_date','journal_date','created_at'];
+function backupHeading(k){ const s = k.replace(/_id$/, '').replace(/_/g, ' ').trim(), t = s.charAt(0).toUpperCase() + s.slice(1); return t.replace(/\b(vat|uif|paye|sdl|sku|id|url|cos)\b/gi, m=>m.toUpperCase()).replace(/^Qty/, 'Quantity'); }
+// Turns a table's rows into a sheet: names instead of ids, every other field kept, ids at the end.
+function backupSheet(title, rows, byId){
+  const keys = []; rows.forEach(r=>Object.keys(r).forEach(k=>{ if(!keys.includes(k)) keys.push(k); }));
+  const shown = keys.filter(k=>k !== 'company_id' && k !== 'id'), lead = BACKUP_FIRST.filter(k=>shown.includes(k)), links = shown.filter(k=>BACKUP_LINKS[k] && !lead.includes(k)), rest = shown.filter(k=>!lead.includes(k) && !links.includes(k) && !/_id$/.test(k));
+  const order = k=>k === 'created_at' ? 2 : 0, main = [...lead, ...links, ...rest].sort((a, b)=>order(a) - order(b)), ids = keys.filter(k=>k === 'id' || (/(_id|_by)$/.test(k) && k !== 'company_id'));
+  const link = (k, v)=>{ if(!v) return ''; const [t, f, t2] = BACKUP_LINKS[k]; const r = (byId[t] && byId[t][v]) || (t2 && byId[t2] && byId[t2][v]); return r ? r[f] : ''; };
+  return {title, head: [...main.map(backupHeading), ...ids.map(k=>k === 'id' ? 'Record ID' : backupHeading(k) + ' (ID)')],
+    rows: rows.map(r=>[...main.map(k=>BACKUP_LINKS[k] ? (link(k, r[k]) || (/_id$/.test(k) ? '' : r[k])) : r[k]), ...ids.map(k=>r[k])])};
+}
+async function gzipRaw(bytes){
+  if(typeof CompressionStream === 'undefined' || bytes.length < 200) return null;
+  try{ const cs = new CompressionStream('deflate-raw'), w = cs.writable.getWriter(); w.write(bytes); w.close(); const out = new Uint8Array(await new Response(cs.readable).arrayBuffer()); return out.length < bytes.length ? out : null; }catch(e){ return null; }
+}
+// Zip writer for backups: compresses where the browser can. files: [[name, text or bytes, alreadyCompressed?]]
+async function zipFiles(files){
+  const table = Array.from({length: 256}, (_, n)=>{ let c = n; for(let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const enc = new TextEncoder(), parts = [], central = []; let offset = 0; const now = new Date(), dosT = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1), dosD = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const u = (...pairs)=>{ const out = new Uint8Array(pairs.reduce((a, [, n])=>a + n, 0)); let at = 0; pairs.forEach(([v, n])=>{ for(let i = 0; i < n; i++) out[at++] = Math.floor(v / Math.pow(256, i)) & 255; }); return out; };
+  for(const [name, data, stored] of files){
+    const n = enc.encode(name), d = typeof data === 'string' ? enc.encode(data) : data; let c = 0xFFFFFFFF; for(let i = 0; i < d.length; i++) c = table[(c ^ d[i]) & 255] ^ (c >>> 8); c = (c ^ 0xFFFFFFFF) >>> 0;
+    const z = stored ? null : await gzipRaw(d), body = z || d, common = [[20, 2], [0x0800, 2], [z ? 8 : 0, 2], [dosT, 2], [dosD, 2], [c, 4], [body.length, 4], [d.length, 4], [n.length, 2], [0, 2]];
+    const local = u([0x04034b50, 4], ...common); parts.push(local, n, body); central.push(u([0x02014b50, 4], [20, 2], ...common, [0, 2], [0, 2], [0, 2], [0, 4], [offset, 4]), n); offset += local.length + n.length + body.length;
+    if(offset > 3.9e9 || files.length > 65000) throw new Error('This backup is too big for one file.');
+  }
+  const size = central.reduce((a, x)=>a + x.length, 0);
+  return [...parts, ...central, u([0x06054b50, 4], [0, 2], [0, 2], [files.length, 2], [files.length, 2], [size, 4], [offset, 4], [0, 2])];
+}
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+// Writes plain sheets ({title, head, rows}) as .xlsx parts: bold headings that stay in view, filters, real dates and
+// numbers. Text is always stored as text, so a value that starts with = can never run as a formula.
+async function workbookParts(sheets){
+  const ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', pkg = 'http://schemas.openxmlformats.org/package/2006';
+  const serial = s=>(Date.parse(s + 'T00:00:00Z') - Date.UTC(1899, 11, 30)) / 864e5, long = s=>s.length > 32000 ? s.slice(0, 32000) + '… (cut: too long for Excel)' : s;
+  const cell = (v, ref, bold)=>{
+    if(v === null || v === undefined || v === '') return '';
+    if(typeof v === 'number' && Number.isFinite(v)) return `<c r="${ref}" s="${bold ? 4 : 0}"><v>${v}</v></c>`;
+    if(typeof v === 'boolean') v = v ? 'Yes' : 'No'; else if(Array.isArray(v) && v.every(x=>typeof x !== 'object')) v = v.join('; '); else if(typeof v === 'object') v = JSON.stringify(v);
+    v = String(v);
+    if(/^\d{4}-\d{2}-\d{2}$/.test(v) && v >= '1900-03-01') return `<c r="${ref}" s="2"><v>${serial(v)}</v></c>`;
+    if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v) && !isNaN(Date.parse(v))){ const d = new Date(v), t = d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds(); return `<c r="${ref}" s="3"><v>${serial(isoLocal(d)) + t / 86400}</v></c>`; }
+    return `<c r="${ref}" s="${bold ? 4 : 0}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(long(v))}</t></is></c>`;
+  };
+  const body = sheets.map((sh, n)=>{
+    const cols = Math.max(1, sh.head.length, ...sh.rows.slice(0, 50).map(r=>r.length)), widths = Array.from({length: cols}, (_, c)=>Math.min(48, Math.max(10, String(sh.head[c] || '').length + 3, ...sh.rows.slice(0, 200).map(r=>{ const v = r[c]; return v == null ? 0 : typeof v === 'string' ? (/^\d{4}-\d{2}-\d{2}T/.test(v) ? 17 : Math.min(48, v.length + 2)) : 12; }))));
+    const head = sh.head.length ? `<row r="1">${sh.head.map((h, c)=>`<c r="${colLetter(c)}1" s="1" t="inlineStr"><is><t>${xmlEsc(h)}</t></is></c>`).join('')}</row>` : '', first = sh.head.length ? 2 : 1;
+    const out = [`${xml}<worksheet ${ns}><sheetViews><sheetView workbookViewId="0"${n === 0 ? ' tabSelected="1"' : ''}>${sh.head.length ? '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft"/>' : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>${widths.map((w, c)=>`<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${head}`];
+    sh.rows.forEach((r, i)=>out.push(`<row r="${i + first}">${r.map((v, c)=>cell(v, colLetter(c) + (i + first), sh.bold && sh.bold.includes(i))).join('')}</row>`));
+    out.push(`</sheetData>${sh.head.length && sh.rows.length ? `<autoFilter ref="A1:${colLetter(sh.head.length - 1)}${sh.rows.length + 1}"/>` : ''}<pageMargins left="0.5" right="0.5" top="0.5" bottom="0.5" header="0.3" footer="0.3"/></worksheet>`);
+    return [`xl/worksheets/sheet${n + 1}.xml`, out.join('')];
+  });
+  const xf = (f, font, fill)=>`<xf numFmtId="${f}" fontId="${font}" fillId="${fill}" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"${f ? ' applyAlignment="1"><alignment horizontal="left"/></xf>' : '/>'}`;
+  const styles = `${xml}<styleSheet ${ns}><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/><numFmt numFmtId="165" formatCode="yyyy\\-mm\\-dd\\ hh:mm"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF5B3FD6"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5">${xf(0, 0, 0)}${xf(0, 1, 2)}${xf(164, 0, 0)}${xf(165, 0, 0)}${xf(0, 2, 0)}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  return zipFiles([
+    ['[Content_Types].xml', `${xml}<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i)=>`<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`],
+    ['_rels/.rels', `${xml}<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `${xml}<workbook ${ns} xmlns:r="${rel}"><bookViews><workbookView xWindow="0" yWindow="0" windowWidth="24000" windowHeight="12000"/></bookViews><sheets>${sheets.map((sh, i)=>`<sheet name="${xmlEsc(sh.title)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets><definedNames>${sheets.map((sh, i)=>sh.head.length && sh.rows.length ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xmlEsc(sh.title)}'!$A$1:$${colLetter(sh.head.length - 1)}$${sh.rows.length + 1}</definedName>` : '').join('')}</definedNames></workbook>`.replace('<definedNames></definedNames>', '')],
+    ['xl/_rels/workbook.xml.rels', `${xml}<Relationships xmlns="${pkg}/relationships">${sheets.map((_, i)=>`<Relationship Id="rId${i + 1}" Type="${rel}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="${rel}/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml', styles], ...body,
+  ]);
+}
+// Reads every table. Throws if any of them can't be read.
+async function collectBackup(onStep){
+  const cid = state.company.id, data = {}, byId = {};
+  for(const [table, title, parentKey, parent] of BACKUP_TABLES){
+    onStep && onStep(`Reading ${title.toLowerCase()}`);
+    const res = parent ? await rowsByIds(table, parentKey, data[parent].map(r=>r.id)) : await allRows(()=>sb.from(table).select('*').eq('company_id', cid));
+    if(res.error) throw new Error(`${title} could not be read (${res.error.message}). Nothing was downloaded; please try again.`);
+    data[table] = res.data || []; byId[table] = {}; data[table].forEach(r=>{ byId[table][r.id] = r; if(table === 'cc_company_members' && r.user_id) byId[table][r.user_id] = r; });
+  }
+  return {data, byId};
+}
+function backupSheets(data, byId, when){
+  const co = state.company, tables = BACKUP_TABLES.filter(([t])=>data[t].length).map(([t, title])=>backupSheet(title, data[t], byId));
+  const names = {}; chartAccountList().forEach(a=>{ if(a.key) names[a.key] = a; });
+  const lines = ledgerLines(), totals = ledgerTotals(lines, null, null), acct = k=>names[k] ? `${names[k].code} ${names[k].name}` : k;
+  const gl = {title:'General ledger', head:['Date','Account','Source','Description','Debit','Credit'], rows: lines.map(l=>[l.date === LEDGER_EPOCH ? 'Opening' : l.date, acct(l.key), l.source, l.memo || '', round2(l.debit) || '', round2(l.credit) || ''])};
+  const tbRows = Object.keys(totals).sort((a, b)=>acct(a).localeCompare(acct(b))).map(k=>{ const n = round2(totals[k].debit - totals[k].credit); return [acct(k), n > 0 ? n : '', n < 0 ? -n : '']; }).filter(r=>r[1] || r[2]);
+  const dr = round2(tbRows.reduce((a, r)=>a + (r[1] || 0), 0)), cr = round2(tbRows.reduce((a, r)=>a + (r[2] || 0), 0));
+  const tb = {title:'Trial balance', head:['Account','Debit','Credit'], rows:[...tbRows, ['Total', dr, cr]], bold:[tbRows.length]};
+  const details = Object.entries(co).filter(([k, v])=>v !== null && v !== '' && !['id','owner_id','logo_data_url','ai_assistant'].includes(k)).map(([k, v])=>[backupHeading(k), v]);
+  const intro = [['Company Compass backup'], [co.trading_as || co.name], ['Made on', when.toISOString()], ['Made by', (state.user && state.user.email) || ''], [],
+    ['This is a copy of every record in the company\'s books, with one sheet for each kind of record that has any.'], ['It holds salaries, ID numbers and bank details, so keep it somewhere safe.'], ['Names are shown instead of internal IDs; the IDs are in the last columns.'], [],
+    ['Records in this backup'], ...BACKUP_TABLES.map(([t, title])=>[title, data[t].length]), [], ['Trial balance, debits', dr], ['Trial balance, credits', cr], ['Check', Math.abs(dr - cr) < 0.01 ? 'The books balance.' : 'The books do not balance: see Reports, Health Check.']];
+  const bold = intro.map((r, i)=>['Company Compass backup','Records in this backup'].includes(r[0]) ? i : -1).filter(i=>i >= 0);
+  return [{title:'About this backup', head:[], rows:intro, bold}, {title:'Company details', head:['Detail','Value'], rows:details}, ...tables, tb, gl];
+}
+function backupFileBase(){ return `${String(state.company.trading_as || state.company.name || 'Company').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60)} backup ${todayIso()}`; }
+function safeFileName(s){ return String(s || 'file').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/^\.+/, '').slice(0, 120) || 'file'; }
+async function downloadBackup(withDocs, onStep){
+  if(!isAdmin()) return null;
+  const {data, byId} = await collectBackup(onStep);
+  // The ledger sheets come from the app's own figures, so load them from the same moment as the tables.
+  onStep && onStep('Working out the ledger'); await refreshAll(); if(state.loadErrors && state.loadErrors.length) throw new Error('Some records could not be loaded. Nothing was downloaded; please try again.');
+  const when = new Date(), sheets = withLedgerMemo(()=>backupSheets(data, byId, when));
+  onStep && onStep('Writing the workbook'); const book = await workbookParts(sheets), base = backupFileBase(); let missing = [];
+  if(!withDocs) downloadBlob(new Blob(book, {type: XLSX_TYPE}), base + '.xlsx');
+  else {
+    const files = [[base + '.xlsx', new Uint8Array(await new Blob(book).arrayBuffer()), true]], used = {}, seen = new Set();
+    const wanted = [...data.cc_attachments.map(a=>['documents', a.file_path, `Attached to records/${safeFileName(attachmentEntityInfo(a).label)}`, a.file_name]), ...data.cc_documents.map(d=>['documents', d.file_path, `Documents/${safeFileName(docCategoryLabel(d.category))}`, d.file_name || d.title]), ...data.cc_financial_statements.map(f=>['financials', f.file_path, 'Signed financials', f.file_name])].filter(w=>w[1] && !seen.has(w[0] + w[1]) && seen.add(w[0] + w[1]));
+    let size = 0;
+    for(let i = 0; i < wanted.length; i++){
+      const [bucket, file, folder, name] = wanted[i]; onStep && onStep(`Fetching document ${i + 1} of ${wanted.length}`);
+      const {data: blob, error} = await sb.storage.from(bucket).download(file); if(error || !blob){ missing.push(`${folder}/${name}`); continue; }
+      const bytes = new Uint8Array(await blob.arrayBuffer()); size += bytes.length; if(size > 1.5e9) throw new Error('There are more than 1.5 GB of documents, which is too much for one download. Use the Excel backup, and tell us so we can split it.');
+      let full = `${folder}/${safeFileName(name)}`, n = 1; while(used[full.toLowerCase()]) full = `${folder}/${safeFileName(name).replace(/(\.[^.]*)?$/, m=>` (${++n})${m}`)}`; used[full.toLowerCase()] = 1;
+      files.push([full, bytes, /\.(pdf|jpe?g|png|webp|gif|zip|xlsx|docx)$/i.test(name || '')]);
+    }
+    if(/^data:image\/(png|jpe?g|webp|gif);base64,/.test(state.company.logo_data_url || '')){ const [h, b] = state.company.logo_data_url.split(','); files.push([`Logo.${/image\/(\w+)/.exec(h)[1].replace('jpeg', 'jpg')}`, Uint8Array.from(atob(b), c=>c.charCodeAt(0)), true]); }
+    if(missing.length) files.push(['Documents that could not be fetched.txt', missing.join('\r\n')]);
+    onStep && onStep('Packing the ZIP'); downloadBlob(new Blob(await zipFiles(files), {type:'application/zip'}), base + '.zip');
+  }
+  const records = BACKUP_TABLES.reduce((a, [t])=>a + data[t].length, 0);
+  await logActivity('create', 'backup', null, `Downloaded a full backup (${records} records${withDocs ? ', with documents' : ''})`);
+  return {records, missing: missing.length};
+}
+function renderBackupPanel(){
+  const last = (state.auditLog || []).find(r=>r.entity_type === 'backup');
+  return `<div class="panel" id="backup-panel"><h3 style="margin-top:0;">Download everything</h3>
+    <p style="color:var(--muted);font-size:.85rem;">A full copy of your books in one Excel file: every client, invoice, bill, bank line, payslip and journal, with the general ledger and trial balance. Save one every month and before you close your account.</p>
+    <p style="font-size:.85rem;">It includes salaries, ID numbers and bank details, so keep it somewhere safe. It's a copy to keep; it can't be loaded back into the app with one click.</p>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;"><button type="button" class="btn" data-backup="xlsx">Download Excel</button><button type="button" class="btn secondary" data-backup="zip">Download ZIP with documents</button><span id="backup-status" role="status" style="font-size:.85rem;color:var(--muted);"></span></div>
+    ${last ? `<p style="font-size:.8rem;color:var(--muted);margin-bottom:0;">Last downloaded ${fmtShortDate(isoLocal(new Date(last.created_at)))} by ${escHtml(last.user_email || 'someone')}.</p>` : ''}</div>`;
+}
+function attachBackupHandlers(){
+  document.querySelectorAll('[data-backup]').forEach(b=>b.addEventListener('click', async ()=>{
+    const all = [...document.querySelectorAll('[data-backup]')], say = t=>{ const el = document.getElementById('backup-status'); if(el) el.textContent = t; };
+    all.forEach(x=>{ x.disabled = true; });
+    try{
+      const r = await downloadBackup(b.dataset.backup === 'zip', t=>say(t + '…')); if(!r) return;
+      await refreshAll(); if(state.view === 'settings') render();
+      say(r.missing ? `Done, but ${r.missing} document${r.missing === 1 ? '' : 's'} could not be fetched (listed inside the ZIP).` : `Done: ${r.records.toLocaleString('en-ZA')} records. Check your downloads folder.`);
+    }catch(err){ say(err.message || 'The backup could not be made. Please try again.'); }
+    finally{ all.forEach(x=>{ x.disabled = false; }); }
+  }));
+}
 
 /* ========================= PHONE LAYOUT ========================= */
 const phoneQuery = window.matchMedia ? window.matchMedia('(max-width: 820px)') : {matches: false};
